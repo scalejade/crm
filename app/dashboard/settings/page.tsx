@@ -11,17 +11,19 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Select } from '@/components/ui/select'
+import { RowActions } from '@/components/ui/dropdown-menu'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { callV1 } from '@/lib/v1-client'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 import {
   Users, Settings, Loader2, Mail, Server, Lock,
-  User, CheckCircle2, Eye, EyeOff, Building2, Upload, Trash2, Image as ImageIcon, Clock, SlidersHorizontal, PanelLeft,
-  Pencil, Ban, ShieldCheck, Plus,
+  CheckCircle2, Eye, EyeOff, Building2, Upload, Trash2, Image as ImageIcon, Clock, SlidersHorizontal, PanelLeft,
+  Pencil, Ban, ShieldCheck, Plus, Power, PowerOff,
 } from 'lucide-react'
 import { useNavPrefs } from '@/lib/nav-prefs-context'
 import { NAV_ITEMS } from '@/lib/nav-items'
-import { formatDistanceToNow, format } from 'date-fns'
+import { format } from 'date-fns'
 
 // ─── Users tab ───────────────────────────────────────────────────────────────
 
@@ -38,14 +40,16 @@ interface TeamMember {
 
 type Role = 'admin' | 'member' | 'none'
 const ROLE_OPTIONS = [
-  { value: 'admin', label: 'Admin', hint: 'approves, manages roles' },
-  { value: 'member', label: 'Member', hint: 'uses the CRM' },
-  { value: 'none', label: 'No role', hint: 'not on the team' },
+  { value: 'admin', label: 'Admin' },
+  { value: 'member', label: 'Member' },
+  { value: 'none', label: 'No role' },
 ]
+const ROLE_LABEL: Record<Role, string> = { admin: 'Admin', member: 'Member', none: 'No role' }
 const RUNTIME_OPTIONS = [
   { value: 'codex', label: 'Codex' },
   { value: 'claude_code', label: 'Claude Code' },
 ]
+const runtimeLabel = (r: TeamMember['runtime']) => r === 'claude_code' ? 'Claude Code' : r === 'codex' ? 'Codex' : '—'
 
 // team_members and the role functions are not in types/database.ts, so use an untyped client.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -53,163 +57,242 @@ const crmDb = () => supabase.schema('crm' as never) as any
 
 const roleOf = (m?: TeamMember): Role => !m || !m.active ? 'none' : m.can_approve ? 'admin' : 'member'
 
-function UserRow({ profile, member, isAdmin, isYou, onChanged }: {
-  profile: UserProfile; member?: TeamMember; isAdmin: boolean; isYou: boolean; onChanged: () => void
+// Every row uses the same three columns so controls line up: who · role/status · actions.
+const ROW = 'grid grid-cols-[minmax(0,1fr)_9.5rem_2.25rem] items-center gap-4 px-4 py-3'
+
+function Pill({ children, tone = 'zinc' }: { children: React.ReactNode; tone?: 'zinc' | 'indigo' | 'red' }) {
+  const tones = {
+    zinc: 'text-zinc-400 border-zinc-700',
+    indigo: 'bg-indigo-900/40 text-indigo-300 border-indigo-800/50',
+    red: 'bg-red-950/40 text-red-400 border-red-800/50',
+  }
+  return <span className={cn('text-[11px] leading-none border rounded-full px-2 py-1 shrink-0', tones[tone])}>{children}</span>
+}
+
+function Avatar({ text, muted }: { text: string; muted?: boolean }) {
+  return (
+    <div className={cn('w-9 h-9 rounded-full flex items-center justify-center text-sm font-semibold shrink-0',
+      muted ? 'bg-zinc-800 text-zinc-300' : 'bg-indigo-700 text-white')}>
+      {text[0]?.toUpperCase()}
+    </div>
+  )
+}
+
+function UserRow({ profile, member, isAdmin, isYou, onEdit, onBan, onChanged }: {
+  profile: UserProfile; member?: TeamMember; isAdmin: boolean; isYou: boolean
+  onEdit: () => void; onBan: () => void; onChanged: () => void
 }) {
   const role = roleOf(member)
   const banned = !!profile.banned_at
-  const [editing, setEditing] = useState(false)
-  const [name, setName] = useState(member?.display_name ?? '')
-  const [title, setTitle] = useState(member?.title ?? '')
   const [busy, setBusy] = useState(false)
 
-  const setRole = async (next: string, extra?: { name?: string; title?: string }) => {
+  const setRole = async (next: string) => {
+    if (next === role) return
     setBusy(true)
-    const { error } = await crmDb().rpc('set_user_role', {
-      p_user: profile.id, p_role: next, p_display_name: extra?.name ?? null, p_title: extra?.title ?? null,
-    })
+    const { error } = await crmDb().rpc('set_user_role', { p_user: profile.id, p_role: next })
     setBusy(false)
-    if (error) { toast.error(error.message); return false }
-    toast.success('Saved')
-    onChanged()
-    return true
+    if (error) toast.error(error.message)
+    else { toast.success(`Role changed to ${ROLE_LABEL[next as Role]}`); onChanged() }
   }
 
-  const toggleBan = async () => {
-    const verb = banned ? 'Unban' : 'Ban'
-    if (!confirm(banned
-      ? `Unban ${profile.email}? They can sign in again, but have no role until you give them one.`
-      : `Ban ${profile.email}? They can no longer sign in and lose their role. Already-open sessions end within about an hour.`)) return
+  return (
+    <div className={cn(ROW, banned && 'opacity-60')}>
+      <div className="flex items-center gap-3 min-w-0">
+        <Avatar text={profile.email} muted={role === 'none'} />
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <p className="text-sm font-medium text-zinc-100 truncate">
+              {member && role !== 'none' ? member.display_name : profile.email}
+            </p>
+            {isYou && <Pill tone="indigo">you</Pill>}
+            {banned && <Pill tone="red">banned</Pill>}
+          </div>
+          <p className="text-xs text-zinc-500 truncate">
+            {member && role !== 'none' ? `${member.title} · ${profile.email}` : `Joined ${format(new Date(profile.created_at), 'MMM d, yyyy')}`}
+          </p>
+        </div>
+      </div>
+
+      {isAdmin && !banned ? (
+        <Select size="sm" aria-label={`Role for ${profile.email}`} value={role} onValueChange={setRole}
+          options={ROLE_OPTIONS} disabled={busy} />
+      ) : (
+        <span className={cn('text-sm', role === 'none' ? 'text-zinc-600' : 'text-zinc-300')}>{banned ? 'Banned' : ROLE_LABEL[role]}</span>
+      )}
+
+      {isAdmin ? (
+        <RowActions label={`Actions for ${profile.email}`} actions={[
+          { label: 'Edit name & title', icon: Pencil, onSelect: onEdit, disabled: role === 'none' || banned },
+          ...(isYou ? [] : [banned
+            ? { label: 'Unban', icon: ShieldCheck, onSelect: onBan }
+            : { label: 'Ban', icon: Ban, onSelect: onBan, destructive: true }]),
+        ]} />
+      ) : <span />}
+    </div>
+  )
+}
+
+function AgentRow({ agent, isAdmin, onEdit, onChanged }: { agent: TeamMember; isAdmin: boolean; onEdit: () => void; onChanged: () => void }) {
+  const toggle = async () => {
+    const { error } = await crmDb().rpc('upsert_agent', {
+      p_key: agent.key, p_display_name: agent.display_name, p_title: agent.title, p_runtime: agent.runtime ?? 'codex', p_active: !agent.active,
+    })
+    if (error) toast.error(error.message)
+    else { toast.success(agent.active ? `${agent.display_name} turned off` : `${agent.display_name} turned on`); onChanged() }
+  }
+  return (
+    <div className={cn(ROW, !agent.active && 'opacity-60')}>
+      <div className="flex items-center gap-3 min-w-0">
+        <Avatar text={agent.display_name} muted />
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <p className="text-sm font-medium text-zinc-100 truncate">{agent.display_name}</p>
+            <span className="text-xs text-zinc-500 font-mono">{agent.key}</span>
+            {!agent.active && <Pill>off</Pill>}
+          </div>
+          <p className="text-xs text-zinc-500 truncate">{agent.title}</p>
+        </div>
+      </div>
+      <span className="text-sm text-zinc-300">{runtimeLabel(agent.runtime)}</span>
+      {isAdmin ? (
+        <RowActions label={`Actions for ${agent.display_name}`} actions={[
+          { label: 'Edit', icon: Pencil, onSelect: onEdit },
+          agent.active
+            ? { label: 'Turn off', icon: PowerOff, onSelect: toggle, destructive: true }
+            : { label: 'Turn on', icon: Power, onSelect: toggle },
+        ]} />
+      ) : <span />}
+    </div>
+  )
+}
+
+function EditMemberDialog({ target, onClose, onSaved }: {
+  target: { profile: UserProfile; member: TeamMember } | null; onClose: () => void; onSaved: () => void
+}) {
+  return (
+    <Dialog open={!!target} onOpenChange={o => { if (!o) onClose() }}>
+      <DialogContent className="max-w-md">
+        {target && <EditMemberForm key={target.member.key} target={target} onClose={onClose} onSaved={onSaved} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function EditMemberForm({ target, onClose, onSaved }: {
+  target: { profile: UserProfile; member: TeamMember }; onClose: () => void; onSaved: () => void
+}) {
+  const [name, setName] = useState(target.member.display_name)
+  const [title, setTitle] = useState(target.member.title)
+  const [busy, setBusy] = useState(false)
+
+  const save = async () => {
+    setBusy(true)
+    const { error } = await crmDb().rpc('set_user_role', {
+      p_user: target.profile.id, p_role: roleOf(target.member), p_display_name: name, p_title: title,
+    })
+    setBusy(false)
+    if (error) { toast.error(error.message); return }
+    toast.success('Saved'); onSaved(); onClose()
+  }
+
+  return (
+    <>
+        <DialogHeader><DialogTitle>Edit team member</DialogTitle></DialogHeader>
+        <p className="text-xs text-zinc-500 -mt-2 mb-4">{target.profile.email}</p>
+        <div className="space-y-3">
+          <div className="space-y-1.5"><Label>Name</Label><Input value={name} onChange={e => setName(e.target.value)} placeholder="Bisma" /></div>
+          <div className="space-y-1.5"><Label>Title</Label><Input value={title} onChange={e => setTitle(e.target.value)} placeholder="Founder" /></div>
+        </div>
+        <div className="flex justify-end gap-2 mt-6">
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button onClick={save} disabled={busy}>{busy && <Loader2 className="w-4 h-4 animate-spin" />} Save</Button>
+        </div>
+    </>
+  )
+}
+
+function BanDialog({ profile, onClose, onDone }: { profile: UserProfile | null; onClose: () => void; onDone: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const banned = !!profile?.banned_at
+  const confirmBan = async () => {
+    if (!profile) return
     setBusy(true)
     try {
       await callV1(`/admin/users/${profile.id}/ban`, { banned: !banned })
-      toast.success(`${verb}ned`)
-      onChanged()
+      toast.success(banned ? 'User unbanned' : 'User banned')
+      onDone(); onClose()
     } catch (e) {
       toast.error((e as Error).message)
     } finally {
       setBusy(false)
     }
   }
-
   return (
-    <div className={cn('bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 space-y-3', banned && 'opacity-70')}>
-      <div className="flex items-center gap-4">
-        <div className="w-9 h-9 rounded-full bg-indigo-700 flex items-center justify-center text-sm font-semibold text-white shrink-0">
-          {profile.email[0].toUpperCase()}
+    <Dialog open={!!profile} onOpenChange={o => { if (!o) onClose() }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader><DialogTitle>{banned ? 'Unban user?' : 'Ban user?'}</DialogTitle></DialogHeader>
+        <p className="text-sm text-zinc-300">{profile?.email}</p>
+        <p className="text-sm text-zinc-500 mt-2">
+          {banned
+            ? 'They can sign in again but have no role until you give them one.'
+            : 'They can no longer sign in and lose their role. A session that is already open ends within about an hour.'}
+        </p>
+        <div className="flex justify-end gap-2 mt-6">
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button onClick={confirmBan} disabled={busy}
+            className={banned ? '' : 'bg-red-600 hover:bg-red-500 text-white'}>
+            {busy && <Loader2 className="w-4 h-4 animate-spin" />}{banned ? 'Unban' : 'Ban user'}
+          </Button>
         </div>
-        <div className="flex-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-medium text-zinc-100 truncate">{profile.email}</p>
-            {isYou && <span className="text-xs bg-indigo-900/50 text-indigo-400 border border-indigo-800/50 rounded-full px-2 py-0.5 shrink-0">you</span>}
-            {role === 'admin' && <span className="text-xs bg-emerald-950/50 text-emerald-400 border border-emerald-800/50 rounded-full px-2 py-0.5 shrink-0">admin</span>}
-            {role === 'member' && <span className="text-xs text-zinc-400 border border-zinc-700 rounded-full px-2 py-0.5 shrink-0">member</span>}
-            {banned && <span className="text-xs bg-red-950/50 text-red-400 border border-red-800/50 rounded-full px-2 py-0.5 shrink-0">banned</span>}
-          </div>
-          <p className="text-sm text-zinc-300 mt-0.5">
-            {member && role !== 'none'
-              ? <>{member.display_name} · {member.title}</>
-              : <span className="text-zinc-600">No role: not on the team</span>}
-          </p>
-          <p className="text-xs text-zinc-500 mt-0.5">
-            Joined {format(new Date(profile.created_at), 'MMM d, yyyy')}
-            <span className="text-zinc-600 ml-1">({formatDistanceToNow(new Date(profile.created_at), { addSuffix: true })})</span>
-            {banned && <span className="text-red-400/80 ml-2">· banned {format(new Date(profile.banned_at!), 'MMM d, yyyy')}</span>}
-          </p>
-        </div>
-
-        {isAdmin ? (
-          <div className="flex items-center gap-2 shrink-0">
-            <Select size="sm" className="w-32" aria-label={`Role for ${profile.email}`} value={role}
-              onValueChange={setRole} options={ROLE_OPTIONS} disabled={busy || banned} />
-            {role !== 'none' && (
-              <Button size="sm" variant="ghost" onClick={() => { setName(member?.display_name ?? ''); setTitle(member?.title ?? ''); setEditing(e => !e) }} title="Edit name and title">
-                <Pencil className="w-3.5 h-3.5" />
-              </Button>
-            )}
-            {!isYou && (
-              <Button size="sm" variant={banned ? 'outline' : 'ghost'} onClick={toggleBan} disabled={busy}
-                className={banned ? '' : 'text-red-400 hover:text-red-300'} title={banned ? 'Allow sign-in again' : 'Block sign-in'}>
-                {banned ? <><ShieldCheck className="w-3.5 h-3.5" /> Unban</> : <><Ban className="w-3.5 h-3.5" /> Ban</>}
-              </Button>
-            )}
-          </div>
-        ) : (
-          <User className="w-4 h-4 text-zinc-600 shrink-0" />
-        )}
-      </div>
-
-      {editing && isAdmin && (
-        <div className="flex flex-wrap items-center gap-2 pl-13">
-          <Input className="h-9 w-48" value={name} onChange={e => setName(e.target.value)} placeholder="Display name" />
-          <Input className="h-9 w-56" value={title} onChange={e => setTitle(e.target.value)} placeholder="Title, e.g. Founder" />
-          <Button size="sm" disabled={busy} onClick={async () => { if (await setRole(role, { name, title })) setEditing(false) }}>Save</Button>
-          <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>
-        </div>
-      )}
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
-function AgentRow({ agent, isAdmin, onChanged }: { agent?: TeamMember; isAdmin: boolean; onChanged: () => void }) {
-  const isNew = !agent
-  const [editing, setEditing] = useState(isNew)
-  const [f, setF] = useState({
-    key: agent?.key ?? '', name: agent?.display_name ?? '', title: agent?.title ?? '',
-    runtime: agent?.runtime ?? 'codex', active: agent?.active ?? true,
-  })
-  const [busy, setBusy] = useState(false)
-  const set = (k: keyof typeof f, v: string | boolean) => setF(p => ({ ...p, [k]: v }))
+function AgentDialog({ open, agent, onClose, onSaved }: { open: boolean; agent: TeamMember | null; onClose: () => void; onSaved: () => void }) {
+  return (
+    <Dialog open={open} onOpenChange={o => { if (!o) onClose() }}>
+      <DialogContent className="max-w-md">
+        {open && <AgentForm key={agent?.key ?? 'new'} agent={agent} onClose={onClose} onSaved={onSaved} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
 
-  const save = async (patch?: Partial<typeof f>) => {
-    const v = { ...f, ...patch }
+function AgentForm({ agent, onClose, onSaved }: { agent: TeamMember | null; onClose: () => void; onSaved: () => void }) {
+  const isNew = !agent
+  const [f, setF] = useState({ key: agent?.key ?? '', name: agent?.display_name ?? '', title: agent?.title ?? '', runtime: agent?.runtime ?? 'codex' })
+  const [busy, setBusy] = useState(false)
+  const set = (k: keyof typeof f, v: string) => setF(p => ({ ...p, [k]: v }))
+
+  const save = async () => {
     setBusy(true)
     const { error } = await crmDb().rpc('upsert_agent', {
-      p_key: v.key.trim().toLowerCase(), p_display_name: v.name, p_title: v.title, p_runtime: v.runtime, p_active: v.active,
+      p_key: f.key.trim().toLowerCase(), p_display_name: f.name, p_title: f.title, p_runtime: f.runtime, p_active: agent?.active ?? true,
     })
     setBusy(false)
     if (error) { toast.error(error.message); return }
-    toast.success(isNew ? 'Agent added' : 'Saved')
-    if (!isNew) setEditing(false)
-    else setF({ key: '', name: '', title: '', runtime: 'codex', active: true })
-    onChanged()
+    toast.success(isNew ? 'Agent added' : 'Saved'); onSaved(); onClose()
   }
 
-  if (editing && isAdmin) {
-    return (
-      <div className="bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 flex flex-wrap items-center gap-2">
-        <Input className="h-9 w-28 font-mono" value={f.key} onChange={e => set('key', e.target.value)} placeholder="key (raka)" disabled={!isNew} />
-        <Input className="h-9 w-40" value={f.name} onChange={e => set('name', e.target.value)} placeholder="Name" />
-        <Input className="h-9 flex-1 min-w-48" value={f.title} onChange={e => set('title', e.target.value)} placeholder="Title, e.g. Account Executive" />
-        <Select size="sm" className="w-36" aria-label="Runtime" value={f.runtime} onValueChange={v => set('runtime', v)} options={RUNTIME_OPTIONS} />
-        <Button size="sm" onClick={() => save()} disabled={busy}>{busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}{isNew ? 'Add agent' : 'Save'}</Button>
-        {!isNew && <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>}
-      </div>
-    )
-  }
-  if (!agent) return null
   return (
-    <div className={cn('bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 flex items-center gap-4', !agent.active && 'opacity-60')}>
-      <div className="w-9 h-9 rounded-full bg-zinc-800 flex items-center justify-center text-sm font-semibold text-zinc-300 shrink-0">
-        {agent.display_name[0]?.toUpperCase()}
-      </div>
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2">
-          <p className="text-sm font-medium text-zinc-100 truncate">{agent.display_name}</p>
-          <span className="text-xs text-zinc-500 font-mono">{agent.key}</span>
-          {!agent.active && <span className="text-xs text-zinc-500 border border-zinc-700 rounded-full px-2 py-0.5">off</span>}
+    <>
+        <DialogHeader><DialogTitle>{isNew ? 'Add AI agent' : `Edit ${agent?.display_name}`}</DialogTitle></DialogHeader>
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <Label>Key</Label>
+            <Input className="font-mono" value={f.key} onChange={e => set('key', e.target.value)} placeholder="raka" disabled={!isNew} />
+            <p className="text-xs text-zinc-500">{isNew ? 'Lowercase, used by the agent service as X-Actor. Cannot be changed later.' : 'Keys cannot be changed.'}</p>
+          </div>
+          <div className="space-y-1.5"><Label>Name</Label><Input value={f.name} onChange={e => set('name', e.target.value)} placeholder="Raka Wijaya" /></div>
+          <div className="space-y-1.5"><Label>Title</Label><Input value={f.title} onChange={e => set('title', e.target.value)} placeholder="Business Development Representative" /></div>
+          <div className="space-y-1.5"><Label>Runtime</Label><Select value={f.runtime} onValueChange={v => set('runtime', v)} options={RUNTIME_OPTIONS} /></div>
         </div>
-        <p className="text-xs text-zinc-500 mt-0.5">{agent.title}{agent.runtime ? ` · ${agent.runtime === 'claude_code' ? 'Claude Code' : 'Codex'}` : ''}</p>
-      </div>
-      {isAdmin && (
-        <div className="flex items-center gap-2 shrink-0">
-          <Button size="sm" variant="ghost" onClick={() => setEditing(true)} title="Edit"><Pencil className="w-3.5 h-3.5" /></Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => save({ active: !agent.active })}>
-            {agent.active ? 'Turn off' : 'Turn on'}
-          </Button>
+        <div className="flex justify-end gap-2 mt-6">
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button onClick={save} disabled={busy}>{busy && <Loader2 className="w-4 h-4 animate-spin" />}{isNew ? 'Add agent' : 'Save'}</Button>
         </div>
-      )}
-    </div>
+    </>
   )
 }
 
@@ -218,11 +301,13 @@ function UsersTab() {
   const [profiles, setProfiles] = useState<UserProfile[]>([])
   const [team, setTeam] = useState<TeamMember[]>([])
   const [loading, setLoading] = useState(true)
-  const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState<{ profile: UserProfile; member: TeamMember } | null>(null)
+  const [banTarget, setBanTarget] = useState<UserProfile | null>(null)
+  const [agentDialog, setAgentDialog] = useState<{ open: boolean; agent: TeamMember | null }>({ open: false, agent: null })
 
   const load = useCallback(async () => {
     const [p, t] = await Promise.all([
-      supabase.schema('crm').from('user_profiles').select('*').order('created_at', { ascending: false }),
+      supabase.schema('crm').from('user_profiles').select('*').order('created_at', { ascending: true }),
       crmDb().from('team_members').select('key, display_name, title, kind, runtime, can_approve, auth_user_id, active').order('key'),
     ])
     if (p.error) toast.error(p.error.message)
@@ -243,25 +328,51 @@ function UsersTab() {
   const agents = team.filter(m => m.kind === 'agent')
 
   return (
-    <div className="space-y-3">
-      <p className="text-sm text-zinc-500">
-        {profiles.length} registered user{profiles.length !== 1 ? 's' : ''}
-        {isAdmin ? ' · as admin you can change roles and ban users' : ' · only an admin can change roles'}
-      </p>
-      {profiles.map(p => (
-        <UserRow key={`${p.id}-${memberFor(p.id)?.key ?? ''}`} profile={p} member={memberFor(p.id)}
-          isAdmin={isAdmin} isYou={p.id === currentUser?.id} onChanged={load} />
-      ))}
+    <div className="space-y-8">
+      <section className="space-y-2">
+        <div className="flex items-end justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-zinc-100">People</h3>
+            <p className="text-xs text-zinc-500">
+              {profiles.length} login{profiles.length !== 1 ? 's' : ''} · {isAdmin ? 'admins approve and manage roles' : 'only an admin can change roles'}
+            </p>
+          </div>
+        </div>
+        <div className="bg-zinc-900 border border-zinc-800 rounded-xl divide-y divide-zinc-800">
+          {profiles.map(p => {
+            const member = memberFor(p.id)
+            return (
+              <UserRow key={p.id} profile={p} member={member} isAdmin={isAdmin} isYou={p.id === currentUser?.id}
+                onEdit={() => member && setEditing({ profile: p, member })} onBan={() => setBanTarget(p)} onChanged={load} />
+            )
+          })}
+        </div>
+      </section>
 
-      <div className="flex items-center justify-between pt-4">
-        <p className="text-sm text-zinc-500">AI sales team · {agents.length} agent{agents.length !== 1 ? 's' : ''}</p>
-        {isAdmin && (
-          <Button size="sm" variant="outline" onClick={() => setAdding(a => !a)}><Plus className="w-3.5 h-3.5" /> Add agent</Button>
-        )}
-      </div>
-      {adding && isAdmin && <AgentRow isAdmin onChanged={() => { setAdding(false); load() }} />}
-      {agents.length === 0 && !adding && <p className="text-xs text-zinc-600">No agents yet.</p>}
-      {agents.map(a => <AgentRow key={`${a.key}-${a.display_name}-${a.title}-${a.runtime}-${a.active}`} agent={a} isAdmin={isAdmin} onChanged={load} />)}
+      <section className="space-y-2">
+        <div className="flex items-end justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-zinc-100">AI sales team</h3>
+            <p className="text-xs text-zinc-500">{agents.length} agent{agents.length !== 1 ? 's' : ''} · used by the agent service</p>
+          </div>
+          {isAdmin && (
+            <Button size="sm" variant="outline" onClick={() => setAgentDialog({ open: true, agent: null })}>
+              <Plus className="w-3.5 h-3.5" /> Add agent
+            </Button>
+          )}
+        </div>
+        <div className="bg-zinc-900 border border-zinc-800 rounded-xl divide-y divide-zinc-800">
+          {agents.length === 0 && <p className="px-4 py-6 text-center text-xs text-zinc-600">No agents yet.</p>}
+          {agents.map(a => (
+            <AgentRow key={a.key} agent={a} isAdmin={isAdmin} onChanged={load}
+              onEdit={() => setAgentDialog({ open: true, agent: a })} />
+          ))}
+        </div>
+      </section>
+
+      <EditMemberDialog target={editing} onClose={() => setEditing(null)} onSaved={load} />
+      <BanDialog profile={banTarget} onClose={() => setBanTarget(null)} onDone={load} />
+      <AgentDialog open={agentDialog.open} agent={agentDialog.agent} onClose={() => setAgentDialog({ open: false, agent: null })} onSaved={load} />
     </div>
   )
 }
