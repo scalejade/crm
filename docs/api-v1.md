@@ -240,5 +240,6 @@ with no model involved. It carries `escalate_to: "nadia"`.
    | `CRM_API_TOKEN` | Agent service token (long random string) |
    | `CRM_LARK_GATEWAY_TOKEN` | Separate token held only by the Lark gateway |
    | `AGENT_EVENTS_URL`, `AGENT_EVENTS_SECRET` | Event delivery target and HMAC secret |
+   | `CRM_CREDENTIALS_KEY` | Encrypts provider credentials (`openssl rand -base64 32`). Keep a backup; losing it means re-entering provider keys. `CRM_CREDENTIALS_KEY_VERSION` / `CRM_CREDENTIALS_PREVIOUS_KEYS` for rotation. |
 
 3. Schedule `POST /api/v1/outbox/dispatch` (with the agent headers) every minute.
