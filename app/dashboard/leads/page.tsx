@@ -17,7 +17,7 @@ import { Loader2, Plus, ExternalLink, Search } from 'lucide-react'
 type Row = Record<string, any>
 const db = () => supabase.schema('crm' as never) as any
 const FIELD = 'h-9 rounded-lg border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-indigo-500'
-const SOURCE_TYPES = ['manual', 'event', 'forwarded_brief', 'import', 'inbound', 'marketplace', 'procurement', 'community', 'referral', 'other']
+const SOURCE_TYPES = ['manual', 'event', 'forwarded_brief', 'import', 'inbound', 'marketplace', 'procurement', 'community', 'referral', 'discovery', 'other']
 const EVIDENCE = ['vendor_request', 'buyer_brief', 'tender_notice', 'conversation', 'event_note', 'job_post', 'news', 'directory', 'other']
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' ')
 const labelled = (values: string[]): SelectOption[] => values.map(v => ({ value: v, label: cap(v) }))

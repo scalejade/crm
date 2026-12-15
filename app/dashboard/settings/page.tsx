@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Select } from '@/components/ui/select'
 import { RowActions } from '@/components/ui/dropdown-menu'
+import { IntegrationsPanel } from '@/components/integrations/integrations-panel'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { callV1 } from '@/lib/v1-client'
 import { cn } from '@/lib/utils'
@@ -19,7 +20,7 @@ import { toast } from 'sonner'
 import {
   Users, Settings, Loader2, Mail, Server, Lock,
   CheckCircle2, Eye, EyeOff, Building2, Upload, Trash2, Image as ImageIcon, Clock, SlidersHorizontal, PanelLeft,
-  Pencil, Ban, ShieldCheck, Plus, Power, PowerOff,
+  Pencil, Ban, ShieldCheck, Plus, Power, PowerOff, PlugZap,
 } from 'lucide-react'
 import { useNavPrefs } from '@/lib/nav-prefs-context'
 import { NAV_ITEMS } from '@/lib/nav-items'
@@ -735,7 +736,20 @@ function SidebarTab() {
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
+/** True when the signed-in user is an active admin (team member with approval rights). */
+function useIsAdmin() {
+  const { user } = useAuth()
+  const [isAdmin, setIsAdmin] = useState(false)
+  useEffect(() => {
+    if (!user) return
+    crmDb().from('team_members').select('can_approve, active, kind').eq('auth_user_id', user.id).maybeSingle()
+      .then(({ data }: { data: TeamMember | null }) => setIsAdmin(!!data && data.kind === 'human' && data.can_approve && data.active))
+  }, [user])
+  return isAdmin
+}
+
 export default function SettingsPage() {
+  const isAdmin = useIsAdmin()
   return (
     <div className="p-6 max-w-4xl mx-auto">
       <div className="mb-6">
@@ -760,6 +774,11 @@ export default function SettingsPage() {
           <TabsTrigger value="preferences" className="flex items-center gap-1.5">
             <SlidersHorizontal className="w-3.5 h-3.5" /> Preferences
           </TabsTrigger>
+          {isAdmin && (
+            <TabsTrigger value="integrations" className="flex items-center gap-1.5">
+              <PlugZap className="w-3.5 h-3.5" /> Integrations
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="users">
@@ -777,6 +796,11 @@ export default function SettingsPage() {
         <TabsContent value="preferences">
           <PreferencesTab />
         </TabsContent>
+        {isAdmin && (
+          <TabsContent value="integrations">
+            <IntegrationsPanel />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   )

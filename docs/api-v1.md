@@ -107,6 +107,96 @@ These hold for UI edits too, not only API calls.
 `{ "error": "message", "details": … }` with status `400` (bad JSON), `401` (bad or missing token),
 `403` (not allowed), `404`, `409` (version or revision conflict, or already decided), `422` (validation or rule violated).
 
+## Integrations and agent tools
+
+The CRM owns provider credentials, grants, budgets and execution. Agents discover tools and
+run them through the CRM. They never see credentials, account ids or Apify Actor ids.
+
+| Operation | Endpoint | Notes |
+|---|---|---|
+| List my tools | `GET /agent-tools` | `data`: tools available now (schema, limits, cost, remaining allowance, allowed result fields). `unavailable`: granted tools that are paused, disabled or out of budget, with the reason, so blocked coverage can be reported. |
+| Tool details | `GET /agent-tools/{id}` | Same as one list entry, plus `enabled` and `account_status` |
+| Start a run | `POST /agent-tool-runs` | `Idempotency-Key` is **required**. `{tool_id, arguments, task_id?, profile_id?, prospecting_run_id?}` returns `202` with the run. Same key and payload return the original run; a different payload is `409`. |
+| Run status | `GET /agent-tool-runs/{id}` | State, timestamps, cost `{unit, reserved, actual}` and a sanitized error. Reading an active run also advances it: it polls the provider and pages results from a checkpoint. |
+| Results | `GET /agent-tool-runs/{id}/results?cursor=&limit=` | Normalized candidates `{source, company, contact, evidence}` filtered to your grant's fields, plus `crm_match.status`: `new`, `existing_company`, `existing_contact`, `existing_lead` or `suppressed`. Also returns `simulated` and `partial`. |
+| Cancel | `POST /agent-tool-runs/{id}/cancel` | Only the run's agent. Reports any cost already incurred. |
+| Advance runs | `POST /agent-tool-runs/process` | Call every minute or so from the agent service |
+| Usage | `GET /agent-tools/usage?from=&to=` | Nadia and Victoria see all runs by provider, period and run. Other agents see only their own. |
+
+Run errors carry `details.code`:
+
+| Code | Status | Meaning |
+|---|---|---|
+| `not_granted` | 403 | The agent is not granted this tool |
+| `unavailable` | 423 | The tool is disabled or the provider account is paused |
+| `limit_reached` | 429 | The concurrency or rate limit was reached |
+| `budget_exhausted` | 402 | The per-run cap or the daily or monthly budget would be exceeded, or the cost cannot be bounded |
+| `invalid_arguments` | 422 | An argument is unexpected, out of range, or a URL outside the allowed domains |
+| `suppressed` | 422 | Enrichment of an opted-out contact |
+| `idempotency_conflict` | 409 | The idempotency key was reused with a different request |
+
+Run states: `reserved` → `launching` → `running` → `succeeded`, `partial`, `failed` or `cancelled`. A run can
+also end as `blocked`, when its access was revoked before launch, or `uncertain`, when the launch timed out. An
+`uncertain` run is never resubmitted automatically; an admin reconciles it in Settings → Integrations → Usage.
+A completed search with zero matches is `succeeded` with `result_count: 0`.
+
+The maximum charge is reserved atomically before every dispatch:
+- **Concurrent runs** can't exceed the tool or account budgets.
+- **USD and credits** are separate ledgers.
+- **Simulated accounts** never call the provider, cost nothing and label their runs, results and lead evidence `simulated`.
+- **Apify runs** are also capped on Apify's side with `maxItems`, `timeout` and `maxTotalChargeUsd`.
+
+### Prospecting
+
+| Operation | Endpoint | Notes |
+|---|---|---|
+| Get work | `GET /prospecting/assignments` | Queues every scheduled window that is due (one run per profile and window, never twice) and returns queued runs, with their profile, for profiles you own or are accountable for. |
+| Claim | `POST /prospecting-runs/{id}/claim` | Exactly one claimant wins. A repeat by the same agent returns the claim. |
+| Report | `PATCH /prospecting-runs/{id}` | `{status: completed / partial / blocked / failed, summary}`. The summary covers sources searched, unique candidates, duplicates, qualified, spend per unit, shortfalls, failures, coverage warnings and next steps. A successful empty search is `completed` with `qualified: 0`. |
+| Run details | `GET /prospecting-runs/{id}` | Includes the tool runs linked to it |
+
+Discovered leads go through `POST /leads` with:
+- `source_type: "discovery"` and `source_name`
+- `source_external_id`: the provider record id
+- `tool_run_id` and `prospecting_run_id`
+- the qualification fields: `qualification_score` (0–100), `score_reasoning`, `buying_signals`, `inferred_needs`, `relevant_service`, `recommended_action`, `company_size` and `decision_maker_name`
+- `company: {name, domain, country, industry, size}` and `contact: {name, title, email, email_status, linkedin_url}`
+
+Companies are matched by domain and contacts by email, or created if they don't exist. Discovery leads for the same
+company merge into one lead, keeping the evidence from every source. Leads naming different `project`s at the same
+company stay separate.
+
+### Admin (CRM admins signed in to the dashboard)
+
+| Operation | Endpoint |
+|---|---|
+| Overview: accounts, tools, grants, runs, spend, profiles | `GET /admin/integrations` |
+| Connect an account and test it (`mode: live` or `simulated`) | `POST /admin/integrations` |
+| Change label, budgets or limits; enable or pause; rotate credentials (tested before they replace the old ones) | `PATCH /admin/integrations/{id}` |
+| Remove an account (credentials destroyed, tools disabled, history kept) | `DELETE /admin/integrations/{id}` |
+| Re-test an account | `POST /admin/integrations/{id}/test` |
+| Add a tool (built-in operation or approved Apify Actor or task) | `POST /admin/tools` |
+| Edit a tool; replace its grants `[{agent_key, allowed_fields}]` | `PATCH /admin/tools/{id}` |
+| Reconcile an uncertain run | `POST /admin/tool-runs/{id}/resolve` |
+| Prospecting profiles: create, edit, pause or resume, run now | `POST /admin/prospecting-profiles`, `PATCH /admin/prospecting-profiles/{id}`, `POST /admin/prospecting-profiles/{id}/run` |
+
+Default grants when a tool is created (editable):
+
+| Category | Agents |
+|---|---|
+| Company discovery | Nadia, Raka |
+| Contact enrichment | Nadia, Raka, Adrian, Clara |
+| Technical research | Nadia, Raka, Maya |
+| Lead qualification | Nadia, Raka, Maya, Adrian |
+
+Credentials are encrypted with AES-256-GCM using `CRM_CREDENTIALS_KEY` (base64, 32 bytes), which is kept outside
+the database. To rotate the key, set `CRM_CREDENTIALS_KEY_VERSION` and list old keys in
+`CRM_CREDENTIALS_PREVIOUS_KEYS` (`"1:<base64>"`). Credentials never appear in API responses, audit entries, logs
+or anything sent to agents.
+
+Installed providers: **Apify**, **Apollo** and **Instantly**. Instantly is read-only: lead lists and their leads,
+with no campaign, send or enroll operations. Hunter.io, Google Maps and Reddit are listed in the UI as coming later.
+
 ## Events (CRM → agent service)
 
 The outbox writes events in the same transaction as the change. `POST /outbox/dispatch` delivers
@@ -129,7 +219,7 @@ through `GET /deals/{id}/context`.
 }
 ```
 
-Types: `lead.created`, `deal.created`, `deal.stage_changed`, `deal.owner_changed`, `deal.closed`,
+Types: `tool_run.reserved`, `prospecting.requested`, `prospecting.reported`, `lead.created`, `deal.created`, `deal.stage_changed`, `deal.owner_changed`, `deal.closed`,
 `deal.handoff_ready`, `buyer.replied`, `contact.suppressed`, `follow_up.created`, `follow_up.updated`,
 `follow_up.overdue`, `draft.revised`, `draft.sent`, `proposal.sent`, `approval.requested`,
 `approval.decided`, `duplicate.resolved`.

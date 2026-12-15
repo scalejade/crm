@@ -92,7 +92,7 @@ components:
       required: [title, source_type, source_name]
       properties:
         title: { type: string }
-        source_type: { type: string, enum: [manual, event, forwarded_brief, import, inbound, marketplace, procurement, community, referral, other] }
+        source_type: { type: string, enum: [manual, event, forwarded_brief, import, inbound, marketplace, procurement, community, referral, discovery, other] }
         source_name: { type: string }
         source_external_id: { type: string }
         source_url: { type: string }
@@ -161,6 +161,45 @@ components:
         record_version: { type: [integer, 'null'] }
         correlation_id: { type: [string, 'null'] }
         data: { type: object }
+    AgentTool:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        category: { type: string, enum: [company_discovery, contact_enrichment, technical_research, lead_qualification, list_access] }
+        operation: { type: string }
+        provider: { type: string }
+        simulated: { type: boolean }
+        input_schema: { type: object }
+        fixed_inputs: { type: array, items: { type: string } }
+        limits: { type: object, properties: { max_results: { type: integer }, timeout_seconds: { type: integer }, max_concurrency: { type: integer } } }
+        cost:
+          type: object
+          properties:
+            unit: { type: string, enum: [USD, credits] }
+            per_run: { type: number }
+            per_result: { type: number }
+            max_per_run: { type: [number, 'null'] }
+            remaining_today: { type: [number, 'null'] }
+            remaining_month: { type: [number, 'null'] }
+        allowed_fields: { type: [array, 'null'], items: { type: string } }
+    ToolRun:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tool_id: { type: string, format: uuid }
+        agent_key: { type: string }
+        status: { type: string, enum: [reserved, launching, running, succeeded, partial, failed, cancelled, uncertain, blocked] }
+        status_reason: { type: [string, 'null'] }
+        simulated: { type: boolean }
+        provider_run_id: { type: [string, 'null'] }
+        result_count: { type: integer }
+        cost: { type: object, properties: { unit: { type: string }, reserved: { type: number }, actual: { type: [number, 'null'] } } }
+        error: { type: [object, 'null'], properties: { kind: { type: string }, message: { type: string } } }
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, 'null'], format: date-time }
+        finished_at: { type: [string, 'null'], format: date-time }
     DataResponse:
       type: object
       properties:
@@ -657,6 +696,160 @@ paths:
                   delivered: { type: integer }
                   failed: { type: integer }
                   remaining: { type: integer }
+
+  /agent-tools:
+    get:
+      summary: Tools the authenticated agent may use, plus granted-but-unavailable ones
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200':
+          description: Tools
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/AgentTool' } }
+                  unavailable:
+                    type: array
+                    items: { type: object, properties: { id: { type: string }, name: { type: string }, category: { type: string }, provider: { type: string }, reason: { type: string } } }
+
+  /agent-tools/{id}:
+    get:
+      summary: One tool's operations, description, input schema, limits and restrictions
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: Tool, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/AgentTool' } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /agent-tools/usage:
+    get:
+      summary: Usage totals and remaining allowances (team-wide for nadia and victoria)
+      parameters:
+        - $ref: '#/components/parameters/Actor'
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        '200': { description: Usage, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+
+  /agent-tool-runs:
+    post:
+      summary: Start an authorized execution (Idempotency-Key required)
+      parameters: [{ $ref: '#/components/parameters/Actor' }, { name: Idempotency-Key, in: header, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tool_id]
+              properties:
+                tool_id: { type: string, format: uuid }
+                arguments: { type: object, description: Validated against the tool's input_schema; unknown keys are rejected }
+                task_id: { type: string }
+                profile_id: { type: string, format: uuid }
+                prospecting_run_id: { type: string, format: uuid }
+      responses:
+        '202': { description: Run, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/ToolRun' } } } } } }
+        '402': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '423': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /agent-tool-runs/process:
+    post:
+      summary: Advance active runs (poll providers, page results)
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: Advanced runs, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+
+  /agent-tool-runs/{id}:
+    get:
+      summary: Run state, timestamps, usage and sanitized error (advances an active run)
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: Run, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/ToolRun' } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /agent-tool-runs/{id}/results:
+    get:
+      summary: Normalized results with source evidence and CRM match, filtered to the agent's fields
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Actor'
+        - { name: cursor, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 200 } }
+      responses:
+        '200':
+          description: Results page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { type: object } }
+                  simulated: { type: boolean }
+                  partial: { type: boolean }
+                  next_cursor: { type: [integer, 'null'] }
+
+  /agent-tool-runs/{id}/cancel:
+    post:
+      summary: Request cancellation; reports outstanding cost
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: Cancelled run, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/ToolRun' } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /prospecting/assignments:
+    get:
+      summary: Queue due scheduled windows and return queued prospecting runs for this agent
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: Queued runs with profiles, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+
+  /prospecting-runs/{id}/claim:
+    post:
+      summary: Claim a queued prospecting run (one winner)
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: Claimed, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+
+  /prospecting-runs/{id}:
+    get:
+      summary: Prospecting run with linked tool runs
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: Run, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+    patch:
+      summary: Report the outcome and summary of a prospecting run
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, summary]
+              properties:
+                status: { type: string, enum: [completed, partial, blocked, failed] }
+                summary:
+                  type: object
+                  properties:
+                    sources_searched: { type: array, items: { type: string } }
+                    unique_candidates: { type: integer }
+                    duplicates: { type: integer }
+                    qualified: { type: integer }
+                    spend: { type: object, additionalProperties: { type: number } }
+                    shortfalls: { type: array, items: { type: string } }
+                    failures: { type: array, items: { type: string } }
+                    coverage_warnings: { type: array, items: { type: string } }
+                    next_steps: { type: array, items: { type: string } }
+      responses:
+        '200': { description: Reported, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
 
 webhooks:
   crmEvent:

@@ -1,6 +1,6 @@
 import { authenticate, db, dbError, readJson, requireFields, route, ApiError } from '@/lib/api-v1'
 
-const SOURCE_TYPES = ['manual', 'event', 'forwarded_brief', 'import', 'inbound', 'marketplace', 'procurement', 'community', 'referral', 'other']
+const SOURCE_TYPES = ['manual', 'event', 'forwarded_brief', 'import', 'inbound', 'marketplace', 'procurement', 'community', 'referral', 'discovery', 'other']
 
 /** Capture a lead with evidence. Deduplicated by source + external id (or source URL). */
 export const POST = route('leads.create', async (req) => {

@@ -4,6 +4,8 @@ import { authenticate, audit, db, dbError, pick, readJson, requireInt, route, Ap
 const EDITABLE = [
   'title', 'company_id', 'contact_id', 'owner', 'project', 'geography', 'buyer_role', 'vendor_intent',
   'technical_fit', 'procurement_route', 'eligibility', 'deadline_at', 'unknowns', 'decision', 'decision_reason',
+  'company_size', 'decision_maker_name', 'buying_signals', 'inferred_needs', 'relevant_service',
+  'qualification_score', 'score_reasoning', 'recommended_action',
 ] as const
 
 const STATUS_FOR_DECISION: Record<string, string> = {

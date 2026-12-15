@@ -10,9 +10,11 @@
 --   2. Scheduled email   send-at columns + pg_cron job (needs Vault secrets, see Part 2)
 --   3. Branding          company name + logo (seed: 'CRM')
 --   4. Nav preferences   per-user sidebar tabs
---   5. Sales core        team members (seed: admin + 5 AI roles), leads, evidence, activities,
+--   5. Sales core        team members (seed: admin only), leads, evidence, activities,
 --                        follow-ups, draft revisions, approvals, proposals, assessments,
 --                        audit log, event outbox, rules and RPCs for /api/v1
+--   6. Integrations      provider accounts (encrypted credentials), agent tools + grants,
+--                        tool runs with budget reservation, prospecting profiles + runs
 --
 -- After running: set ADMIN_EMAIL / ADMIN_PASSWORD in the app env. The admin login is
 -- created and linked to the `admin` team member on the first /api/v1 call.
@@ -758,6 +760,32 @@ CREATE INDEX IF NOT EXISTS leads_status_idx  ON crm.leads (status);
 
 ALTER TABLE crm.deals ADD COLUMN IF NOT EXISTS lead_id UUID REFERENCES crm.leads(id) ON DELETE SET NULL;
 
+-- Prospecting fields (integration work order §8). `opportunity_key` merges the same
+-- opportunity found by different sources into one lead; a different project at the
+-- same company gets a different key and stays separate.
+ALTER TABLE crm.companies ADD COLUMN IF NOT EXISTS size_range TEXT;
+ALTER TABLE crm.leads
+  ADD COLUMN IF NOT EXISTS origin              TEXT NOT NULL DEFAULT 'manual'
+    CHECK (origin IN ('discovered', 'imported', 'manual', 'inbound')),
+  ADD COLUMN IF NOT EXISTS opportunity_key     TEXT,
+  ADD COLUMN IF NOT EXISTS company_size        TEXT,
+  ADD COLUMN IF NOT EXISTS decision_maker_name TEXT,
+  ADD COLUMN IF NOT EXISTS buying_signals      TEXT[] NOT NULL DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS inferred_needs      TEXT[] NOT NULL DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS relevant_service    TEXT,
+  ADD COLUMN IF NOT EXISTS qualification_score INTEGER CHECK (qualification_score BETWEEN 0 AND 100),
+  ADD COLUMN IF NOT EXISTS score_reasoning     TEXT,
+  ADD COLUMN IF NOT EXISTS recommended_action  TEXT,
+  ADD COLUMN IF NOT EXISTS prospecting_run_id  UUID,
+  ADD COLUMN IF NOT EXISTS tool_run_id         UUID;
+-- 'discovery' = found by a prospecting tool (Apollo, Apify, ...): merged per company across sources.
+ALTER TABLE crm.leads DROP CONSTRAINT IF EXISTS leads_source_type_check;
+ALTER TABLE crm.leads ADD CONSTRAINT leads_source_type_check CHECK (source_type IN
+  ('manual', 'event', 'forwarded_brief', 'import', 'inbound', 'marketplace',
+   'procurement', 'community', 'referral', 'discovery', 'other'));
+CREATE UNIQUE INDEX IF NOT EXISTS leads_opportunity_key_idx
+  ON crm.leads (user_id, opportunity_key) WHERE opportunity_key IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS crm.lead_evidence (
   id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   lead_id      UUID NOT NULL REFERENCES crm.leads(id) ON DELETE CASCADE,
@@ -773,6 +801,12 @@ CREATE TABLE IF NOT EXISTS crm.lead_evidence (
   note         TEXT
 );
 CREATE INDEX IF NOT EXISTS lead_evidence_lead_idx ON crm.lead_evidence (lead_id);
+-- Which source produced this evidence (provider + its record id), so one lead can hold
+-- evidence from several sources.
+ALTER TABLE crm.lead_evidence
+  ADD COLUMN IF NOT EXISTS source_name      TEXT,
+  ADD COLUMN IF NOT EXISTS source_record_id TEXT,
+  ADD COLUMN IF NOT EXISTS simulated        BOOLEAN NOT NULL DEFAULT false;
 
 -- A hiring post / directory match alone can never mark vendor intent explicit.
 CREATE OR REPLACE FUNCTION crm.check_lead_vendor_intent()
@@ -1641,8 +1675,11 @@ BEGIN
 END;
 $$;
 
--- RPC: capture a lead with its evidence in one transaction, deduplicated by
--- (source_name, source_external_id) or, without an external id, by source_url.
+-- RPC: capture a lead with its evidence in one transaction. Deduplicates by
+--   1. source + external id (or source URL), 2. opportunity key (company domain + project),
+--   3. records merged away in duplicate review.
+-- A matching lead gets the new evidence instead of a duplicate lead. `company` and
+-- `contact` objects are matched by normalized domain / email or created.
 CREATE OR REPLACE FUNCTION crm.capture_lead(p_user UUID, p_actor TEXT, p_lead JSONB, p_evidence JSONB)
 RETURNS TABLE (lead_id UUID, created BOOLEAN) LANGUAGE plpgsql AS $$
 #variable_conflict use_column
@@ -1651,9 +1688,64 @@ DECLARE
   v_ext     TEXT := NULLIF(p_lead->>'source_external_id', '');
   v_url     TEXT := NULLIF(p_lead->>'source_url', '');
   v_created BOOLEAN := false;
+  v_company UUID := NULLIF(p_lead->>'company_id', '')::UUID;
+  v_contact UUID := NULLIF(p_lead->>'contact_id', '')::UUID;
+  c         JSONB := p_lead->'company';
+  k         JSONB := p_lead->'contact';
+  v_domain  TEXT;
+  v_email   TEXT;
+  v_opp     TEXT := NULLIF(p_lead->>'opportunity_key', '');
+  v_sim     BOOLEAN := false;
+  v_run     UUID := NULLIF(p_lead->>'tool_run_id', '')::UUID;
 BEGIN
-  PERFORM pg_advisory_xact_lock(hashtext('lead:' || p_user || ':' || coalesce(p_lead->>'source_name', '') || ':' ||
-                                         coalesce(v_ext, v_url, gen_random_uuid()::TEXT)));
+  IF v_run IS NOT NULL THEN SELECT simulated INTO v_sim FROM crm.tool_runs WHERE id = v_run; END IF;
+
+  -- Company: match by normalized domain, else create.
+  IF c IS NOT NULL THEN
+    v_domain := NULLIF(regexp_replace(lower(trim(coalesce(c->>'domain', ''))), '^(https?://)?(www\.)?([^/]+).*$', '\3'), '');
+  END IF;
+  IF v_company IS NULL AND v_domain IS NOT NULL THEN
+    SELECT id INTO v_company FROM crm.companies WHERE normalized_domain = v_domain ORDER BY created_at LIMIT 1;
+  END IF;
+  IF v_company IS NULL AND nullif(c->>'name', '') IS NOT NULL THEN
+    INSERT INTO crm.companies (name, domain, country, industry, size_range, user_id)
+    VALUES (c->>'name', v_domain, c->>'country', c->>'industry', c->>'size', p_user)
+    RETURNING id INTO v_company;
+  END IF;
+  IF v_domain IS NULL AND v_company IS NOT NULL THEN
+    SELECT normalized_domain INTO v_domain FROM crm.companies WHERE id = v_company;
+  END IF;
+
+  -- Contact: match by normalized email (or a merged-away alias), else create when an email is known.
+  v_email := NULLIF(lower(trim(coalesce(k->>'email', ''))), '');
+  IF v_contact IS NULL AND v_email IS NOT NULL THEN
+    SELECT id INTO v_contact FROM crm.contacts WHERE normalized_email = v_email ORDER BY created_at LIMIT 1;
+    IF v_contact IS NULL THEN
+      SELECT kept_id INTO v_contact FROM crm.record_aliases
+       WHERE entity = 'contact' AND snapshot->>'normalized_email' = v_email LIMIT 1;
+    END IF;
+    IF v_contact IS NULL THEN
+      INSERT INTO crm.contacts (full_name, email, job_title, linkedin_url, company_id, email_verified, user_id)
+      VALUES (coalesce(nullif(k->>'name', ''), split_part(v_email, '@', 1)), v_email, k->>'title', k->>'linkedin_url',
+              v_company, coalesce(k->>'email_status', '') IN ('verified', 'valid'), p_user)
+      RETURNING id INTO v_contact;
+    END IF;
+  END IF;
+
+  -- Same opportunity = same company domain + same named project. Discovered prospects
+  -- without a project are one opportunity per company (merged across sources); other
+  -- sources without a project (listings, tenders, briefs) stay one lead per source record.
+  IF v_opp IS NULL AND v_domain IS NOT NULL THEN
+    IF nullif(trim(coalesce(p_lead->>'project', '')), '') IS NOT NULL THEN
+      v_opp := v_domain || '|' || trim(both '-' FROM regexp_replace(lower(p_lead->>'project'), '[^a-z0-9]+', '-', 'g'));
+    ELSIF p_lead->>'source_type' = 'discovery' THEN
+      v_opp := v_domain || '|';
+    END IF;
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('lead:' || p_user || ':' ||
+    coalesce(v_opp, coalesce(p_lead->>'source_name', '') || ':' || coalesce(v_ext, v_url, gen_random_uuid()::TEXT))));
+
   IF v_ext IS NOT NULL THEN
     SELECT id INTO v_id FROM crm.leads
      WHERE user_id = p_user AND source_name = p_lead->>'source_name' AND source_external_id = v_ext;
@@ -1661,7 +1753,9 @@ BEGIN
     SELECT id INTO v_id FROM crm.leads
      WHERE user_id = p_user AND source_url = v_url AND source_external_id IS NULL;
   END IF;
-
+  IF v_id IS NULL AND v_opp IS NOT NULL THEN
+    SELECT id INTO v_id FROM crm.leads WHERE user_id = p_user AND opportunity_key = v_opp;
+  END IF;
   -- A lead merged away in duplicate review still resolves to the lead it was merged into.
   IF v_id IS NULL AND (v_ext IS NOT NULL OR v_url IS NOT NULL) THEN
     SELECT kept_id INTO v_id FROM crm.record_aliases
@@ -1676,32 +1770,54 @@ BEGIN
       user_id, title, company_id, contact_id, owner, source_type, source_name, source_external_id,
       source_url, source_published_at, captured_at, source_excerpt, source_owner, project, geography,
       buyer_role, vendor_intent, technical_fit, procurement_route, eligibility, deadline_at, unknowns,
-      decision, decision_reason, status)
+      decision, decision_reason, status, origin, opportunity_key, company_size, decision_maker_name,
+      buying_signals, inferred_needs, relevant_service, qualification_score, score_reasoning,
+      recommended_action, prospecting_run_id, tool_run_id)
     VALUES (
-      p_user, p_lead->>'title', (p_lead->>'company_id')::UUID, (p_lead->>'contact_id')::UUID,
+      p_user, p_lead->>'title', v_company, v_contact,
       -- Inbound project inquiries go straight to Adrian; everything else starts with Raka.
       coalesce(p_lead->>'owner', crm.member(CASE WHEN p_lead->>'source_type' IN ('inbound', 'referral') THEN 'adrian' ELSE 'raka' END)),
       p_lead->>'source_type', p_lead->>'source_name', v_ext,
       v_url, (p_lead->>'source_published_at')::TIMESTAMPTZ, coalesce((p_lead->>'captured_at')::TIMESTAMPTZ, now()),
       p_lead->>'source_excerpt', p_lead->>'source_owner', p_lead->>'project', p_lead->>'geography',
-      p_lead->>'buyer_role', coalesce(p_lead->>'vendor_intent', 'unknown'), p_lead->>'technical_fit',
+      coalesce(p_lead->>'buyer_role', k->>'title'), coalesce(p_lead->>'vendor_intent', 'unknown'), p_lead->>'technical_fit',
       p_lead->>'procurement_route', p_lead->>'eligibility', (p_lead->>'deadline_at')::TIMESTAMPTZ,
       coalesce(ARRAY(SELECT jsonb_array_elements_text(p_lead->'unknowns')), '{}'),
       p_lead->>'decision', p_lead->>'decision_reason',
       CASE p_lead->>'decision' WHEN 'pursue' THEN 'qualified' WHEN 'monitor' THEN 'monitor'
-                               WHEN 'skip' THEN 'skipped' WHEN 'research' THEN 'qualifying' ELSE 'new' END)
+                               WHEN 'skip' THEN 'skipped' WHEN 'research' THEN 'qualifying' ELSE 'new' END,
+      coalesce(p_lead->>'origin', CASE WHEN p_lead->>'source_type' = 'import' THEN 'imported'
+                                       WHEN p_lead->>'source_type' IN ('inbound', 'referral') THEN 'inbound'
+                                       WHEN v_run IS NOT NULL THEN 'discovered' ELSE 'manual' END),
+      v_opp, coalesce(p_lead->>'company_size', c->>'size'), coalesce(p_lead->>'decision_maker_name', k->>'name'),
+      coalesce(ARRAY(SELECT jsonb_array_elements_text(p_lead->'buying_signals')), '{}'),
+      coalesce(ARRAY(SELECT jsonb_array_elements_text(p_lead->'inferred_needs')), '{}'),
+      p_lead->>'relevant_service', (p_lead->>'qualification_score')::INTEGER, p_lead->>'score_reasoning',
+      p_lead->>'recommended_action', NULLIF(p_lead->>'prospecting_run_id', '')::UUID, v_run)
     RETURNING id INTO v_id;
     v_created := true;
   END IF;
 
-  INSERT INTO crm.lead_evidence (lead_id, kind, strength, url, excerpt, published_at, captured_by, note)
-  SELECT v_id, e.kind, coalesce(e.strength, 'weak'), e.url, e.excerpt, e.published_at, p_actor, e.note
+  INSERT INTO crm.lead_evidence (lead_id, kind, strength, url, excerpt, published_at, captured_by, note,
+                                 source_name, source_record_id, simulated)
+  SELECT v_id, e.kind, coalesce(e.strength, 'weak'), e.url, e.excerpt, e.published_at, crm.member(p_actor), e.note,
+         coalesce(e.source_name, p_lead->>'source_name'), coalesce(e.source_record_id, v_ext), coalesce(v_sim, false)
     FROM jsonb_to_recordset(coalesce(p_evidence, '[]'::jsonb))
-         AS e(kind TEXT, strength TEXT, url TEXT, excerpt TEXT, published_at TIMESTAMPTZ, note TEXT)
+         AS e(kind TEXT, strength TEXT, url TEXT, excerpt TEXT, published_at TIMESTAMPTZ, note TEXT,
+              source_name TEXT, source_record_id TEXT)
    WHERE NOT EXISTS (
      SELECT 1 FROM crm.lead_evidence x
       WHERE x.lead_id = v_id AND x.kind = e.kind
-        AND x.url IS NOT DISTINCT FROM e.url AND x.excerpt IS NOT DISTINCT FROM e.excerpt);
+        AND x.url IS NOT DISTINCT FROM e.url AND x.excerpt IS NOT DISTINCT FROM e.excerpt
+        AND x.source_record_id IS NOT DISTINCT FROM coalesce(e.source_record_id, v_ext));
+
+  -- Link the provider results this lead came from.
+  IF v_run IS NOT NULL THEN
+    UPDATE crm.tool_run_results SET lead_id = v_id
+     WHERE run_id = v_run AND lead_id IS NULL
+       AND source_item_id IN (SELECT coalesce(e->>'source_record_id', v_ext) FROM jsonb_array_elements(coalesce(p_evidence, '[]')) e
+                              UNION SELECT v_ext);
+  END IF;
 
   IF v_created THEN
     INSERT INTO crm.audit_log (actor, entity, entity_id, action, changes)
@@ -2095,3 +2211,329 @@ BEGIN
 END $$;
 
 GRANT USAGE, SELECT ON SEQUENCE crm.deal_stage_history_id_seq TO authenticated;
+
+-- ═════════════════════════════════════════════════════════════════════════════
+-- PART 6 · Integrations, agent tools and autonomous prospecting
+-- (ScaleJade integration work order)
+--
+-- The CRM owns provider credentials, grants, budgets and execution. Agents only see
+-- tools they are granted, never credentials. Every table here is service-role only:
+-- the dashboard reads and writes it through the admin API, which checks the admin
+-- role, and agents go through /api/v1/agent-tools.
+-- ═════════════════════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS crm.integration_accounts (
+  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  provider              TEXT NOT NULL CHECK (provider IN ('apify', 'apollo', 'instantly', 'hunter', 'google_maps', 'reddit')),
+  label                 TEXT NOT NULL,
+  -- 'simulated' accounts never call the provider; runs return the tool's test fixture.
+  mode                  TEXT NOT NULL DEFAULT 'live' CHECK (mode IN ('live', 'simulated')),
+  status                TEXT NOT NULL DEFAULT 'untested' CHECK (status IN ('untested', 'active', 'paused', 'error', 'removed')),
+  masked_identifier     TEXT,
+  plan                  TEXT,
+  capabilities          JSONB NOT NULL DEFAULT '{}',   -- operation -> { available, reason }
+  missing_scopes        TEXT[] NOT NULL DEFAULT '{}',
+  last_test_at          TIMESTAMPTZ,
+  last_test_ok          BOOLEAN,
+  last_test_error_kind  TEXT,                           -- invalid_credentials | missing_entitlement | rate_limited | network | provider_error
+  last_test_error       TEXT,
+  budget_unit           TEXT CHECK (budget_unit IN ('USD', 'credits')),
+  daily_budget          NUMERIC(18, 4) CHECK (daily_budget >= 0),
+  monthly_budget        NUMERIC(18, 4) CHECK (monthly_budget >= 0),
+  rate_limit_per_minute INTEGER CHECK (rate_limit_per_minute > 0),
+  max_concurrency       INTEGER NOT NULL DEFAULT 2 CHECK (max_concurrency > 0),
+  credential_set        BOOLEAN NOT NULL DEFAULT false,
+  key_version           INTEGER,
+  created_by            TEXT,
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  removed_at            TIMESTAMPTZ
+);
+
+-- Encrypted credentials (AES-256-GCM, key outside the database). Never returned by any API.
+CREATE TABLE IF NOT EXISTS crm.integration_secrets (
+  account_id  UUID PRIMARY KEY REFERENCES crm.integration_accounts(id) ON DELETE CASCADE,
+  ciphertext  TEXT NOT NULL,
+  key_version INTEGER NOT NULL,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS crm.agent_tools (
+  id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id         UUID NOT NULL REFERENCES crm.integration_accounts(id),
+  operation          TEXT NOT NULL,                     -- adapter operation, e.g. 'apify.run', 'apollo.search_companies'
+  name               TEXT NOT NULL,
+  description        TEXT NOT NULL,
+  category           TEXT NOT NULL CHECK (category IN
+                       ('company_discovery', 'contact_enrichment', 'technical_research', 'lead_qualification', 'list_access')),
+  resource_kind      TEXT CHECK (resource_kind IN ('actor', 'task')),
+  resource_id        TEXT,                              -- Apify Actor or saved task id
+  input_schema       JSONB NOT NULL DEFAULT '{}',       -- what agents may supply (JSON Schema subset)
+  defaults           JSONB NOT NULL DEFAULT '{}',       -- fixed inputs agents cannot change
+  allowed_domains    TEXT[] NOT NULL DEFAULT '{}',      -- URLs in inputs must be on these hosts
+  output_mapping     JSONB NOT NULL DEFAULT '{}',       -- normalized field -> dot path in a provider item
+  max_results        INTEGER NOT NULL DEFAULT 50 CHECK (max_results BETWEEN 1 AND 5000),
+  timeout_seconds    INTEGER NOT NULL DEFAULT 300 CHECK (timeout_seconds BETWEEN 10 AND 3600),
+  max_concurrency    INTEGER NOT NULL DEFAULT 1 CHECK (max_concurrency > 0),
+  cost_unit          TEXT NOT NULL DEFAULT 'USD' CHECK (cost_unit IN ('USD', 'credits')),
+  cost_per_run       NUMERIC(18, 4) NOT NULL DEFAULT 0 CHECK (cost_per_run >= 0),
+  cost_per_result    NUMERIC(18, 4) NOT NULL DEFAULT 0 CHECK (cost_per_result >= 0),
+  max_cost_per_run   NUMERIC(18, 4) CHECK (max_cost_per_run >= 0),  -- hard cap reserved before dispatch
+  daily_budget       NUMERIC(18, 4) CHECK (daily_budget >= 0),
+  monthly_budget     NUMERIC(18, 4) CHECK (monthly_budget >= 0),
+  simulation_fixture JSONB NOT NULL DEFAULT '[]',       -- provider-shaped items returned by simulated runs
+  enabled            BOOLEAN NOT NULL DEFAULT false,
+  created_by         TEXT,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_tools_account_idx ON crm.agent_tools (account_id);
+
+-- Which agent may use which tool, and which result fields it may read (NULL = all).
+CREATE TABLE IF NOT EXISTS crm.tool_grants (
+  tool_id        UUID NOT NULL REFERENCES crm.agent_tools(id) ON DELETE CASCADE,
+  agent_key      TEXT NOT NULL,
+  allowed_fields TEXT[],
+  granted_by     TEXT,
+  granted_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (tool_id, agent_key)
+);
+
+-- Each execution is also the spend ledger: active runs count their reservation,
+-- finished runs their actual cost, per unit (USD and credits are never mixed).
+CREATE TABLE IF NOT EXISTS crm.tool_runs (
+  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tool_id             UUID NOT NULL REFERENCES crm.agent_tools(id),
+  account_id          UUID NOT NULL REFERENCES crm.integration_accounts(id),
+  agent_key           TEXT NOT NULL,
+  task_ref            TEXT,
+  profile_id          UUID,
+  prospecting_run_id  UUID,
+  idempotency_key     TEXT NOT NULL,
+  request_hash        TEXT NOT NULL,
+  arguments           JSONB NOT NULL,
+  simulated           BOOLEAN NOT NULL DEFAULT false,
+  status              TEXT NOT NULL CHECK (status IN
+                        ('reserved', 'launching', 'running', 'succeeded', 'partial', 'failed',
+                         'cancelled', 'uncertain', 'blocked')),
+  status_reason       TEXT,
+  provider_run_id     TEXT,
+  provider_status     TEXT,
+  provider_dataset_id TEXT,
+  cost_unit           TEXT NOT NULL CHECK (cost_unit IN ('USD', 'credits')),
+  reserved_amount     NUMERIC(18, 4) NOT NULL DEFAULT 0,
+  actual_amount       NUMERIC(18, 4),
+  result_count        INTEGER NOT NULL DEFAULT 0,
+  checkpoint          JSONB NOT NULL DEFAULT '{}',
+  error_kind          TEXT,
+  error               TEXT,                              -- sanitized, never contains credentials
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  started_at          TIMESTAMPTZ,
+  finished_at         TIMESTAMPTZ,
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (agent_key, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS tool_runs_tool_idx    ON crm.tool_runs (tool_id, created_at);
+CREATE INDEX IF NOT EXISTS tool_runs_account_idx ON crm.tool_runs (account_id, created_at);
+CREATE INDEX IF NOT EXISTS tool_runs_active_idx  ON crm.tool_runs (status) WHERE status IN ('reserved', 'launching', 'running');
+
+CREATE TABLE IF NOT EXISTS crm.tool_run_results (
+  id             BIGSERIAL PRIMARY KEY,
+  run_id         UUID NOT NULL REFERENCES crm.tool_runs(id) ON DELETE CASCADE,
+  source_item_id TEXT NOT NULL,
+  item           JSONB NOT NULL,                         -- normalized candidate (company, contact, evidence, source)
+  crm_match      JSONB NOT NULL DEFAULT '{}',            -- new | existing_company | existing_contact | existing_lead | suppressed
+  lead_id        UUID REFERENCES crm.leads(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (run_id, source_item_id)
+);
+
+-- Default permissions (work order §9). Applied when a tool is created; admins edit them after.
+CREATE OR REPLACE FUNCTION crm.default_tool_agents(p_category TEXT)
+RETURNS TEXT[] LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE p_category
+    WHEN 'company_discovery'  THEN ARRAY['nadia', 'raka']
+    WHEN 'contact_enrichment' THEN ARRAY['nadia', 'raka', 'adrian', 'clara']
+    WHEN 'technical_research' THEN ARRAY['nadia', 'raka', 'maya']
+    WHEN 'lead_qualification' THEN ARRAY['nadia', 'raka', 'maya', 'adrian']
+    WHEN 'list_access'        THEN ARRAY['nadia', 'raka']
+    ELSE ARRAY[]::TEXT[] END;
+$$;
+
+CREATE OR REPLACE FUNCTION crm.on_agent_tool_insert()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO crm.tool_grants (tool_id, agent_key, granted_by)
+  SELECT NEW.id, a, 'default' FROM unnest(crm.default_tool_agents(NEW.category)) AS a
+  ON CONFLICT DO NOTHING;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS agent_tools_default_grants ON crm.agent_tools;
+CREATE TRIGGER agent_tools_default_grants AFTER INSERT ON crm.agent_tools
+  FOR EACH ROW EXECUTE FUNCTION crm.on_agent_tool_insert();
+
+-- Spend committed in a period: reservations of active runs + actual cost of finished runs.
+CREATE OR REPLACE FUNCTION crm.tool_spend(p_tool UUID, p_account UUID, p_unit TEXT, p_since TIMESTAMPTZ)
+RETURNS NUMERIC LANGUAGE sql STABLE AS $$
+  SELECT coalesce(sum(CASE WHEN status IN ('reserved', 'launching', 'running', 'uncertain')
+                           THEN greatest(reserved_amount, coalesce(actual_amount, 0))
+                           ELSE coalesce(actual_amount, 0) END), 0)
+    FROM crm.tool_runs
+   WHERE cost_unit = p_unit AND created_at >= p_since AND NOT simulated
+     AND (p_tool IS NULL OR tool_id = p_tool) AND (p_account IS NULL OR account_id = p_account);
+$$;
+
+-- Reserve an execution atomically: recheck permission, enabled state, concurrency, rate
+-- limit and budgets under a row lock, so concurrent requests can never overspend.
+-- Same agent + idempotency key + payload returns the original run.
+CREATE OR REPLACE FUNCTION crm.reserve_tool_run(
+  p_tool UUID, p_agent TEXT, p_idem TEXT, p_hash TEXT, p_args JSONB, p_reserve NUMERIC,
+  p_task TEXT, p_profile UUID, p_prospecting_run UUID
+) RETURNS crm.tool_runs LANGUAGE plpgsql AS $$
+DECLARE
+  t     crm.agent_tools%ROWTYPE;
+  a     crm.integration_accounts%ROWTYPE;
+  r     crm.tool_runs%ROWTYPE;
+  day0  TIMESTAMPTZ := date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta';
+  mon0  TIMESTAMPTZ := date_trunc('month', now() AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta';
+  sim   BOOLEAN;
+BEGIN
+  SELECT * INTO r FROM crm.tool_runs WHERE agent_key = p_agent AND idempotency_key = p_idem;
+  IF FOUND THEN
+    IF r.request_hash = p_hash THEN RETURN r; END IF;
+    RAISE EXCEPTION 'idempotency key already used with a different request' USING ERRCODE = 'CB409';
+  END IF;
+
+  SELECT * INTO t FROM crm.agent_tools WHERE id = p_tool FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'tool not found' USING ERRCODE = 'P0002'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM crm.tool_grants WHERE tool_id = p_tool AND agent_key = p_agent)
+     OR NOT EXISTS (SELECT 1 FROM crm.team_members WHERE key = p_agent AND kind = 'agent' AND active) THEN
+    RAISE EXCEPTION 'agent % is not granted this tool', p_agent USING ERRCODE = 'CB403';
+  END IF;
+  SELECT * INTO a FROM crm.integration_accounts WHERE id = t.account_id FOR UPDATE;
+  IF NOT t.enabled THEN RAISE EXCEPTION 'tool is disabled' USING ERRCODE = 'CB423'; END IF;
+  IF a.status <> 'active' THEN
+    RAISE EXCEPTION 'provider account is % (%)', a.status, a.label USING ERRCODE = 'CB423';
+  END IF;
+  sim := a.mode = 'simulated';
+
+  IF (SELECT count(*) FROM crm.tool_runs WHERE tool_id = p_tool AND status IN ('reserved', 'launching', 'running')) >= t.max_concurrency
+     OR (SELECT count(*) FROM crm.tool_runs WHERE account_id = a.id AND status IN ('reserved', 'launching', 'running')) >= a.max_concurrency THEN
+    RAISE EXCEPTION 'concurrency limit reached; retry later' USING ERRCODE = 'CB429';
+  END IF;
+  IF a.rate_limit_per_minute IS NOT NULL AND
+     (SELECT count(*) FROM crm.tool_runs WHERE account_id = a.id AND created_at > now() - interval '1 minute') >= a.rate_limit_per_minute THEN
+    RAISE EXCEPTION 'rate limit reached; retry later' USING ERRCODE = 'CB429';
+  END IF;
+
+  IF NOT sim AND p_reserve IS NULL THEN
+    RAISE EXCEPTION 'cost cannot be bounded for this tool; set a maximum cost per run' USING ERRCODE = 'CB402';
+  END IF;
+  IF NOT sim AND p_reserve > 0 THEN
+    IF t.max_cost_per_run IS NOT NULL AND p_reserve > t.max_cost_per_run THEN
+      RAISE EXCEPTION 'run would exceed the maximum cost per run' USING ERRCODE = 'CB402';
+    END IF;
+    IF t.daily_budget IS NOT NULL AND crm.tool_spend(p_tool, NULL, t.cost_unit, day0) + p_reserve > t.daily_budget THEN
+      RAISE EXCEPTION 'tool daily budget exhausted' USING ERRCODE = 'CB402';
+    END IF;
+    IF t.monthly_budget IS NOT NULL AND crm.tool_spend(p_tool, NULL, t.cost_unit, mon0) + p_reserve > t.monthly_budget THEN
+      RAISE EXCEPTION 'tool monthly budget exhausted' USING ERRCODE = 'CB402';
+    END IF;
+    IF a.budget_unit = t.cost_unit THEN
+      IF a.daily_budget IS NOT NULL AND crm.tool_spend(NULL, a.id, t.cost_unit, day0) + p_reserve > a.daily_budget THEN
+        RAISE EXCEPTION 'account daily budget exhausted' USING ERRCODE = 'CB402';
+      END IF;
+      IF a.monthly_budget IS NOT NULL AND crm.tool_spend(NULL, a.id, t.cost_unit, mon0) + p_reserve > a.monthly_budget THEN
+        RAISE EXCEPTION 'account monthly budget exhausted' USING ERRCODE = 'CB402';
+      END IF;
+    END IF;
+  END IF;
+
+  INSERT INTO crm.tool_runs (tool_id, account_id, agent_key, task_ref, profile_id, prospecting_run_id,
+                             idempotency_key, request_hash, arguments, simulated, status, cost_unit, reserved_amount)
+  VALUES (p_tool, a.id, p_agent, p_task, p_profile, p_prospecting_run, p_idem, p_hash, p_args, sim, 'reserved',
+          t.cost_unit, CASE WHEN sim THEN 0 ELSE coalesce(p_reserve, 0) END)
+  RETURNING * INTO r;
+  PERFORM crm.emit('tool_run.reserved', NULL, NULL, NULL,
+                   jsonb_build_object('run_id', r.id, 'tool_id', p_tool, 'agent', p_agent, 'simulated', sim), p_task);
+  RETURN r;
+END;
+$$;
+
+-- ═════════════════════════════════════════
+-- PROSPECTING PROFILES + RUNS (standing objectives)
+-- ═════════════════════════════════════════
+CREATE TABLE IF NOT EXISTS crm.prospecting_profiles (
+  id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name               TEXT NOT NULL,
+  status             TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused')),
+  markets            TEXT[] NOT NULL DEFAULT '{}',
+  industries         TEXT[] NOT NULL DEFAULT '{}',
+  company_size_min   INTEGER CHECK (company_size_min >= 0),
+  company_size_max   INTEGER CHECK (company_size_max >= 0),
+  decision_makers    TEXT[] NOT NULL DEFAULT '{}',
+  services           TEXT[] NOT NULL DEFAULT '{}',
+  notes              TEXT,                               -- extra guidance for Raka
+  discovery_goal     INTEGER NOT NULL DEFAULT 100 CHECK (discovery_goal > 0),
+  qualification_goal INTEGER NOT NULL DEFAULT 20 CHECK (qualification_goal > 0),
+  schedule_days      INTEGER[] NOT NULL DEFAULT '{1,2,3,4,5}',   -- ISO weekday: 1 = Monday
+  schedule_time      TIME NOT NULL DEFAULT '08:00',
+  time_zone          TEXT NOT NULL DEFAULT 'Asia/Jakarta',
+  owner_key          TEXT NOT NULL DEFAULT 'raka',
+  accountable_key    TEXT NOT NULL DEFAULT 'nadia',
+  created_by         TEXT,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (company_size_max IS NULL OR company_size_min IS NULL OR company_size_max >= company_size_min)
+);
+
+CREATE TABLE IF NOT EXISTS crm.prospecting_runs (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  profile_id   UUID NOT NULL REFERENCES crm.prospecting_profiles(id) ON DELETE CASCADE,
+  window_start TIMESTAMPTZ NOT NULL,                     -- one run per profile and time window
+  trigger      TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual')),
+  status       TEXT NOT NULL DEFAULT 'queued' CHECK (status IN
+                 ('queued', 'claimed', 'completed', 'partial', 'blocked', 'failed', 'cancelled')),
+  claimed_by   TEXT,
+  task_ref     TEXT,
+  -- { sources_searched, unique_candidates, duplicates, qualified, spend: {USD, credits},
+  --   shortfalls, failures, coverage_warnings, next_steps }
+  summary      JSONB NOT NULL DEFAULT '{}',
+  requested_by TEXT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  claimed_at   TIMESTAMPTZ,
+  finished_at  TIMESTAMPTZ,
+  UNIQUE (profile_id, window_start)
+);
+
+-- Create the queued run for every active profile whose scheduled window has started
+-- today (local time) and has no run yet. Safe to call repeatedly.
+CREATE OR REPLACE FUNCTION crm.enqueue_due_prospecting(p_now TIMESTAMPTZ DEFAULT now())
+RETURNS INTEGER LANGUAGE plpgsql AS $$
+DECLARE n INTEGER;
+BEGIN
+  INSERT INTO crm.prospecting_runs (profile_id, window_start, trigger, status)
+  SELECT p.id, ((p_now AT TIME ZONE p.time_zone)::DATE + p.schedule_time) AT TIME ZONE p.time_zone, 'schedule', 'queued'
+    FROM crm.prospecting_profiles p
+   WHERE p.status = 'active'
+     AND extract(isodow FROM (p_now AT TIME ZONE p.time_zone))::INTEGER = ANY (p.schedule_days)
+     AND (p_now AT TIME ZONE p.time_zone)::TIME >= p.schedule_time
+  ON CONFLICT (profile_id, window_start) DO NOTHING;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END;
+$$;
+
+-- ═════════════════════════════════════════
+-- ACCESS: integrations are service-role only (admin API and agent API enforce roles).
+-- ═════════════════════════════════════════
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['integration_accounts', 'integration_secrets', 'agent_tools', 'tool_grants',
+                           'tool_runs', 'tool_run_results', 'prospecting_profiles', 'prospecting_runs'] LOOP
+    EXECUTE format('ALTER TABLE crm.%I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('REVOKE ALL ON crm.%I FROM anon, authenticated', t);
+  END LOOP;
+END $$;
