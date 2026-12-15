@@ -252,7 +252,7 @@ export default function TemplatesPage() {
 
       {/* Create dialog */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-3xl">
           <DialogHeader><DialogTitle>New Email Template</DialogTitle></DialogHeader>
           <TemplateEditor onSave={() => { setCreateOpen(false); fetchTemplates() }} onClose={() => setCreateOpen(false)} />
         </DialogContent>
@@ -260,7 +260,7 @@ export default function TemplatesPage() {
 
       {/* Edit dialog */}
       <Dialog open={!!editTemplate} onOpenChange={open => { if (!open) setEditTemplate(null) }}>
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-3xl">
           <DialogHeader><DialogTitle>Edit Template</DialogTitle></DialogHeader>
           {editTemplate && (
             <TemplateEditor
@@ -274,7 +274,7 @@ export default function TemplatesPage() {
 
       {/* Preview dialog */}
       <Dialog open={!!previewTemplate} onOpenChange={open => { if (!open) setPreviewTemplate(null) }}>
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-3xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Eye className="w-4 h-4 text-zinc-400" />

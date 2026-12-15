@@ -1,0 +1,297 @@
+'use client'
+
+import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
+import { supabase } from '@/lib/supabase'
+import { callV1 } from '@/lib/v1-client'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import { Select, type SelectOption } from '@/components/ui/select'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { toast } from 'sonner'
+import { cn } from '@/lib/utils'
+import { Loader2, Plus, ExternalLink, Search } from 'lucide-react'
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Row = Record<string, any>
+const db = () => supabase.schema('crm' as never) as any
+const FIELD = 'h-9 rounded-lg border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-indigo-500'
+const SOURCE_TYPES = ['manual', 'event', 'forwarded_brief', 'import', 'inbound', 'marketplace', 'procurement', 'community', 'referral', 'other']
+const EVIDENCE = ['vendor_request', 'buyer_brief', 'tender_notice', 'conversation', 'event_note', 'job_post', 'news', 'directory', 'other']
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' ')
+const labelled = (values: string[]): SelectOption[] => values.map(v => ({ value: v, label: cap(v) }))
+const STATUS_TONE: Record<string, string> = {
+  new: 'text-zinc-300', qualifying: 'text-sky-400', qualified: 'text-emerald-400', monitor: 'text-amber-400',
+  skipped: 'text-zinc-500', converted: 'text-indigo-400',
+}
+
+function AddLead({ onDone }: { onDone: () => void }) {
+  const [f, setF] = useState({
+    title: '', source_type: 'event', source_name: '', source_url: '', source_external_id: '', source_excerpt: '',
+    project: '', geography: '', buyer_role: '', deadline_at: '', evidence_kind: 'event_note', evidence_strength: 'medium',
+  })
+  const [busy, setBusy] = useState(false)
+  const set = (k: keyof typeof f, v: string) => setF(p => ({ ...p, [k]: v }))
+  const save = async () => {
+    if (!f.title.trim() || !f.source_name.trim()) { toast.error('Title and source are required'); return }
+    setBusy(true)
+    try {
+      const res = await callV1<{ created: boolean }>('/leads', {
+        title: f.title.trim(), source_type: f.source_type, source_name: f.source_name.trim().toLowerCase(),
+        source_url: f.source_url || undefined, source_external_id: f.source_external_id || undefined,
+        source_excerpt: f.source_excerpt || undefined, project: f.project || undefined, geography: f.geography || undefined,
+        buyer_role: f.buyer_role || undefined, deadline_at: f.deadline_at ? new Date(f.deadline_at).toISOString() : undefined,
+        evidence: f.source_excerpt || f.source_url
+          ? [{ kind: f.evidence_kind, strength: f.evidence_strength, url: f.source_url || undefined, excerpt: f.source_excerpt || undefined }]
+          : [],
+      })
+      toast.success(res.created ? 'Lead captured' : 'Already captured — evidence added to the existing lead')
+      onDone()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2">
+      <Input value={f.title} onChange={e => set('title', e.target.value)} placeholder="What is the opportunity? e.g. Tax form extension for Acme" />
+      <div className="flex flex-wrap gap-2">
+        <Select size="sm" className="w-40" aria-label="Source type" value={f.source_type} onValueChange={v => set('source_type', v)} options={labelled(SOURCE_TYPES)} />
+        <input className={FIELD} value={f.source_name} onChange={e => set('source_name', e.target.value)} placeholder="Source (luma, upwork, gebiz…)" />
+        <input className={cn(FIELD, 'flex-1 min-w-48')} value={f.source_url} onChange={e => set('source_url', e.target.value)} placeholder="Original URL" />
+        <input className={FIELD} value={f.source_external_id} onChange={e => set('source_external_id', e.target.value)} placeholder="Listing / notice id" />
+      </div>
+      <Textarea value={f.source_excerpt} onChange={e => set('source_excerpt', e.target.value)} placeholder="Excerpt or note: the buyer's own words" rows={3} />
+      <div className="flex flex-wrap gap-2">
+        <Select size="sm" className="w-40" aria-label="Evidence type" value={f.evidence_kind} onValueChange={v => set('evidence_kind', v)} options={labelled(EVIDENCE)} />
+        <Select size="sm" className="w-32" aria-label="Evidence strength" value={f.evidence_strength} onValueChange={v => set('evidence_strength', v)}
+          options={[{ value: 'strong', label: 'Strong' }, { value: 'medium', label: 'Medium' }, { value: 'weak', label: 'Weak' }]} />
+        <input className={FIELD} value={f.project} onChange={e => set('project', e.target.value)} placeholder="Project" />
+        <input className={FIELD} value={f.geography} onChange={e => set('geography', e.target.value)} placeholder="Geography" />
+        <input className={FIELD} value={f.buyer_role} onChange={e => set('buyer_role', e.target.value)} placeholder="Buyer role" />
+        <input type="datetime-local" className={FIELD} value={f.deadline_at} onChange={e => set('deadline_at', e.target.value)} title="Deadline" />
+      </div>
+      <Button size="sm" onClick={save} disabled={busy}>{busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Capture lead</Button>
+    </div>
+  )
+}
+
+const fmtDate = (iso?: string | null) => iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'
+const STRENGTH_TONE: Record<string, string> = { strong: 'text-emerald-400', medium: 'text-amber-400', weak: 'text-zinc-500' }
+
+function StatusBadge({ status }: { status: string }) {
+  return <span className={cn('text-xs font-medium', STATUS_TONE[status])}>{cap(status)}</span>
+}
+
+function Field({ label, value }: { label: string; value?: React.ReactNode }) {
+  return (
+    <div>
+      <p className="text-[11px] uppercase tracking-wide text-zinc-500">{label}</p>
+      <p className="text-sm text-zinc-200 break-words">{value || <span className="text-zinc-600">—</span>}</p>
+    </div>
+  )
+}
+
+/** Lead details: source, qualification, evidence, decision and conversion. */
+function LeadDetails({ lead, onDone }: { lead: Row; onDone: () => void }) {
+  const [decision, setDecision] = useState('')
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const qualify = async () => {
+    if (!decision || !reason.trim()) { toast.error('Pick a decision and give a reason'); return }
+    setBusy(true)
+    try {
+      await callV1(`/leads/${lead.id}`, { expected_version: lead.version, decision, decision_reason: reason.trim() }, 'PATCH')
+      toast.success('Decision recorded'); onDone()
+    } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
+  }
+  const convert = async () => {
+    setBusy(true)
+    try {
+      await callV1(`/leads/${lead.id}/convert`, { expected_version: lead.version })
+      toast.success('Deal created'); onDone()
+    } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-400">
+        <StatusBadge status={lead.status} />
+        <span>Owner {lead.owner ?? '—'}</span>
+        <span>Captured {fmtDate(lead.captured_at)}</span>
+        {lead.deal_id && <Link href={`/dashboard/deals?id=${lead.deal_id}`} className="text-indigo-400 hover:underline">Open deal →</Link>}
+      </div>
+
+      <section className="grid grid-cols-2 gap-3">
+        <Field label="Source" value={`${lead.source_name} · ${cap(lead.source_type)}`} />
+        <Field label="Published" value={fmtDate(lead.source_published_at)} />
+        <Field label="Listing / notice id" value={lead.source_external_id} />
+        <Field label="Supplied by" value={lead.source_owner} />
+        <div className="col-span-2">
+          <Field label="Original link" value={lead.source_url && (
+            <a href={lead.source_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-indigo-400 hover:underline break-all">
+              {lead.source_url} <ExternalLink className="w-3 h-3 shrink-0" />
+            </a>
+          )} />
+        </div>
+        {lead.source_excerpt && (
+          <div className="col-span-2 rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-sm text-zinc-300 whitespace-pre-wrap">{lead.source_excerpt}</div>
+        )}
+      </section>
+
+      <section>
+        <h3 className="text-sm font-semibold text-zinc-200 mb-2">Qualification</h3>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Company" value={lead.companies?.name} />
+          <Field label="Project" value={lead.project} />
+          <Field label="Geography" value={lead.geography} />
+          <Field label="Buyer role" value={lead.buyer_role} />
+          <Field label="Vendor intent" value={cap(lead.vendor_intent)} />
+          <Field label="Deadline" value={fmtDate(lead.deadline_at)} />
+          <Field label="Technical fit" value={lead.technical_fit} />
+          <Field label="Procurement route" value={lead.procurement_route} />
+          <Field label="Eligibility" value={lead.eligibility} />
+          <Field label="Unknowns" value={lead.unknowns?.length ? lead.unknowns.join(', ') : null} />
+        </div>
+      </section>
+
+      <section>
+        <h3 className="text-sm font-semibold text-zinc-200 mb-2">Evidence ({lead.lead_evidence?.length ?? 0})</h3>
+        {(lead.lead_evidence ?? []).length === 0 && <p className="text-xs text-zinc-600">No evidence recorded.</p>}
+        <div className="space-y-2">
+          {(lead.lead_evidence ?? []).map((e: Row) => (
+            <div key={e.id} className="rounded-lg border border-zinc-800 p-2.5 text-xs">
+              <div className="flex gap-2 mb-1">
+                <span className="text-zinc-300 font-medium">{cap(e.kind)}</span>
+                <span className={STRENGTH_TONE[e.strength]}>{e.strength}</span>
+                <span className="ml-auto text-zinc-500">{fmtDate(e.published_at ?? e.captured_at)}</span>
+              </div>
+              {e.excerpt && <p className="text-zinc-400 whitespace-pre-wrap">{e.excerpt}</p>}
+              {e.url && <a href={e.url} target="_blank" rel="noreferrer" className="text-indigo-400 hover:underline break-all">{e.url}</a>}
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="space-y-2">
+        <h3 className="text-sm font-semibold text-zinc-200">Decision</h3>
+        {lead.decision
+          ? <p className="text-sm text-zinc-300">{cap(lead.decision)} — <span className="text-zinc-400">{lead.decision_reason}</span></p>
+          : <p className="text-xs text-zinc-600">Not decided yet.</p>}
+        {lead.status !== 'converted' && (
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Select size="sm" className="w-36" aria-label="Decision" value={decision} onValueChange={setDecision} placeholder="Decide…"
+              options={labelled(['pursue', 'research', 'monitor', 'skip'])} />
+            <input className={cn(FIELD, 'flex-1 min-w-48')} value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason (required)" />
+            <Button size="sm" variant="outline" onClick={qualify} disabled={busy}>Save decision</Button>
+          </div>
+        )}
+        {lead.status === 'qualified' && (
+          <Button size="sm" onClick={convert} disabled={busy}>
+            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Convert to deal
+          </Button>
+        )}
+      </section>
+    </div>
+  )
+}
+
+export default function LeadsPage() {
+  const [leads, setLeads] = useState<Row[]>([])
+  const [loading, setLoading] = useState(true)
+  const [adding, setAdding] = useState(false)
+  const [status, setStatus] = useState('')
+  const [query, setQuery] = useState('')
+  const [openId, setOpenId] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    let q = db().from('leads').select('*, companies(name), lead_evidence(*)').order('captured_at', { ascending: false }).limit(300)
+    if (status) q = q.eq('status', status)
+    const { data, error } = await q
+    if (error) toast.error(error.message)
+    setLeads(data ?? [])
+    setLoading(false)
+  }, [status])
+
+  useEffect(() => { load() }, [load])
+
+  const needle = query.trim().toLowerCase()
+  const visible = needle
+    ? leads.filter(l => [l.title, l.companies?.name, l.source_name, l.owner, l.project, l.geography]
+        .some(v => v?.toLowerCase().includes(needle)))
+    : leads
+  const open = leads.find(l => l.id === openId) ?? null
+
+  return (
+    <div className="p-6 max-w-6xl mx-auto space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-zinc-100">Leads</h1>
+          <p className="text-zinc-400 text-sm mt-1">
+            {visible.length} lead{visible.length === 1 ? '' : 's'} · re-capturing the same listing adds evidence instead of a new lead.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500" />
+            <input className={cn(FIELD, 'pl-8 w-56')} value={query} onChange={e => setQuery(e.target.value)} placeholder="Search title, company, source…" />
+          </div>
+          <Select size="sm" className="w-36" aria-label="Status" value={status} onValueChange={setStatus}
+            options={[{ value: '', label: 'All statuses' }, ...labelled(Object.keys(STATUS_TONE))]} />
+          <Button onClick={() => setAdding(a => !a)}><Plus className="w-4 h-4" /> Add lead</Button>
+        </div>
+      </div>
+
+      {adding && <AddLead onDone={() => { setAdding(false); load() }} />}
+
+      {loading ? (
+        <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin text-indigo-400" /></div>
+      ) : (
+        <div className="border border-zinc-800 rounded-xl overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-zinc-900 text-xs text-zinc-400">
+              <tr>
+                {['Lead', 'Company', 'Source', 'Owner', 'Intent', 'Evidence', 'Status', 'Deadline', 'Captured'].map(h => (
+                  <th key={h} className="text-left font-medium px-3 py-2.5 whitespace-nowrap">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800">
+              {visible.map(l => (
+                <tr key={l.id} onClick={() => setOpenId(l.id)} tabIndex={0}
+                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpenId(l.id) } }}
+                  className="cursor-pointer hover:bg-zinc-900/70 focus:outline-none focus:bg-zinc-900/70">
+                  <td className="px-3 py-2.5 text-zinc-100 max-w-72 truncate" title={l.title}>{l.title}</td>
+                  <td className="px-3 py-2.5 text-zinc-400 whitespace-nowrap">{l.companies?.name ?? '—'}</td>
+                  <td className="px-3 py-2.5 text-zinc-400 whitespace-nowrap">{l.source_name}</td>
+                  <td className="px-3 py-2.5 text-zinc-400">{l.owner ?? '—'}</td>
+                  <td className={cn('px-3 py-2.5 whitespace-nowrap', l.vendor_intent === 'explicit' ? 'text-emerald-400' : 'text-zinc-400')}>{cap(l.vendor_intent)}</td>
+                  <td className="px-3 py-2.5 text-zinc-400">{l.lead_evidence?.length ?? 0}</td>
+                  <td className="px-3 py-2.5 whitespace-nowrap"><StatusBadge status={l.status} /></td>
+                  <td className="px-3 py-2.5 text-zinc-400 whitespace-nowrap">{fmtDate(l.deadline_at)}</td>
+                  <td className="px-3 py-2.5 text-zinc-500 whitespace-nowrap">{fmtDate(l.captured_at)}</td>
+                </tr>
+              ))}
+              {visible.length === 0 && (
+                <tr><td colSpan={9} className="px-3 py-8 text-center text-xs text-zinc-600">{leads.length ? 'No leads match.' : 'No leads yet.'}</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Dialog open={!!open} onOpenChange={o => { if (!o) setOpenId(null) }}>
+        <DialogContent className="max-w-2xl max-h-[85vh]">
+          {open && (
+            <>
+              <DialogHeader><DialogTitle className="pr-6">{open.title}</DialogTitle></DialogHeader>
+              <LeadDetails key={`${open.id}-${open.version}`} lead={open} onDone={load} />
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}

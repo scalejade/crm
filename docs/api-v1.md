@@ -1,0 +1,154 @@
+# CRM integration API v1
+
+For AI agents: start at `/llms.txt`. This guide is served as Markdown at `/api/v1/docs/` and the
+contract as YAML at `/api/v1/openapi/`. Both are public and contain no secrets.
+
+The contract between `scalejade-crm` and the agent service (`scalejade-agents`).
+The machine-readable version is [`openapi-v1.yaml`](./openapi-v1.yaml). Change both together,
+and bump `info.version` in the OpenAPI file for any breaking change.
+
+Base URL: `/api/v1/`. The site uses trailing slashes, so call paths with a final `/`
+(`/api/v1/leads/`) or follow `308` redirects, which keep the method and body. All bodies are JSON. Times are ISO 8601 in UTC. Money is a decimal
+string plus an ISO 4217 currency code (`"12000.00"`, `"SGD"`).
+
+The older `/api/contacts`, `/api/emails`, … routes are unchanged (see `api-overview.md`).
+
+## Authentication
+
+| Caller | Header | Can do |
+|---|---|---|
+| Agent service | `Authorization: Bearer $CRM_API_TOKEN` + `X-Actor: <agent key>` | Everything except deciding approvals and marking a deal Won |
+| Lark gateway | `Authorization: Bearer $CRM_LARK_GATEWAY_TOKEN` | Only `POST /approvals/{id}/decision`, with the `lark_user_id` that clicked the card |
+| Admin in the CRM | `Authorization: Bearer <Supabase access token>` | Everything, including approvals and confirming a send |
+
+Optional agent headers: `X-Initiator` (who asked, e.g. `admin`), `X-Task-Ref` (agent-service task id).
+Both are stored in the audit log.
+
+`X-Actor` must be an active **agent** in `crm.team_members`: `nadia`, `raka`, `maya`, `adrian`, `clara`.
+A model worker should never hold either token. The coordinator applies validated results.
+
+## Write safety
+
+- **Idempotency.** Send `Idempotency-Key: <stable key>` on every write. A retry with the same key and
+  body returns the stored response (`Idempotent-Replay: true`). The same key with a different body is a `422` error.
+- **Optimistic concurrency.** Deal, lead and follow-up updates require `expected_version`. A stale
+  version returns `409` and includes `current_version`. Re-read the record and retry.
+- **Natural dedupe.** Leads dedupe on `(source_name, source_external_id)` (or on `source_url` when there is no external id).
+  Activities dedupe on `(provider_account, provider_message_id)`. A duplicate returns `200` with `created: false`.
+
+## Rules enforced by the database
+
+These hold for UI edits too, not only API calls.
+
+- Only a human team member with `can_approve` (the admin) can decide an approval. An agent can never be given `can_approve`.
+- A new draft revision expires every approval of older revisions. The draft returns to `draft`.
+- Revisions (`sales_draft_revisions`, `deal_assessments`) are immutable.
+- A draft cannot be approved or marked sent while a recipient has opted out for that channel.
+- An inbound buyer message on any channel pauses open outreach follow-ups for that deal, lead or contact.
+- `buyer_signal: "opt_out"` suppresses the contact and cancels their outreach and reply follow-ups.
+- Moving a deal to Won, or reopening a closed deal, needs an approver. Lost needs `closed_reason`.
+- `vendor_intent: "explicit"` needs `vendor_request`, `buyer_brief`, `tender_notice` or `conversation` evidence.
+  A job post or directory match alone is not enough.
+- A follow-up linked to a draft closes only when that draft is confirmed sent.
+- Inbound buyer messages (`POST /activities` with `direction: "inbound"`) act on `buyer_signal`
+  in the same transaction:
+  - **any reply** pauses open outreach for that buyer on every channel. An `ambiguous` reply stays paused for review.
+  - **`positive`** moves the conversation to Adrian, cancels Raka's pending follow-ups, and moves an early-stage deal to Discovery.
+  - **`rejection`** closes the deal as Lost with the reason. A lead is marked skipped.
+  - **`reconnect_later`** creates a reminder at `reconnect_at` (default: 30 days).
+  - **`opt_out`** suppresses the contact.
+- New leads from `inbound` or `referral` sources go to Adrian. Other leads go to Raka. Converting a warm
+  inquiry starts the deal in Discovery.
+- Lifecycle entry evidence:
+  - **Contacted** needs a delivered outgoing message, a submission or a meeting on the timeline.
+  - **Proposal sent** needs a proposal confirmed as sent.
+  - **Won**, and reopening a closed deal, need the admin.
+  - **Lost** needs `closed_reason`.
+
+  These rules apply to dashboard edits too.
+- Marking a deal Won creates a delivery handoff (scope, exclusions, contacts, milestones, open risks) and emits
+  `deal.handoff_ready`.
+- Merging duplicates keeps the original record's id and fields in `record_aliases`. Searches and re-imports
+  of the merged record resolve to the kept one.
+- Signed-in users' dashboard edits are written to the audit log with the changed fields.
+
+## Endpoints
+
+| Operation | Endpoint | Notes |
+|---|---|---|
+| Resolve identity | `GET /contacts/search?email=&phone=&whatsapp_id=&domain=&name=` | Returns candidates with `match_reasons`, plus `ambiguous` and `escalate`. A domain match is always weak. |
+| Flag duplicate | `POST /duplicates` | `{entity, record_a, record_b, match_reasons}`. Records are never merged automatically. |
+| Resolve duplicate | `POST /duplicates/{id}/decision` | Admin or Clara. `{decision: merged / distinct, keep?}`. A merge keeps `keep` and moves all history to it. |
+| Capture lead | `POST /leads` | `{title, source_type, source_name, source_external_id?, source_url?, …, evidence: [{kind, strength, url, excerpt}]}` |
+| List leads | `GET /leads?status=&owner=` | |
+| Qualify lead | `PATCH /leads/{id}` | `expected_version`, and `decision` + `decision_reason` (pursue / research / monitor / skip) |
+| Convert lead | `POST /leads/{id}/convert` | Creates a deal. Earlier activities, follow-ups and drafts move to it. |
+| Deal context | `GET /deals/{id}/context` | Deal, participants, lead and evidence, latest activities, open follow-ups, current drafts, assessments, proposals, stage history, delivery handoff, `version` |
+| Change deal | `PATCH /deals/{id}` | `expected_version`, any of `stage, owner, next_action, next_review_at, waiting_reason, forecast_status, closed_reason, value, currency, …`, `reason`, `cancel_previous_owner_outreach` |
+| Record assessment | `POST /deals/{id}/assessments` | `kind: technical / commercial`. List items are `{statement, basis: buyer_confirmed / estimate / unknown}`. |
+| Record interaction | `POST /activities` | `kind, direction, visibility, buyer_signal?, reconnect_at?, provider_account?, provider_message_id?` |
+| Create follow-up | `POST /follow-ups` | `{action, owner, due_at, time_zone, kind: outreach / reply / internal / reminder, deal_id / lead_id / contact_id, draft_id?}` |
+| List follow-ups | `GET /follow-ups?status=open&due_before=&owner=` | Answers "who needs a reply today?" |
+| Update follow-up | `PATCH /follow-ups/{id}` | `expected_version`. Reschedule, reassign or change status (`done` needs `completion_evidence`, while `paused` and `cancelled` need `status_reason`). |
+| Create draft | `POST /drafts` | `{owner, deal_id / lead_id, purpose, channel, recipients, subject, body, attachments, commercial_terms, follow_up_id?}` creates revision 1 |
+| Revise draft | `POST /drafts/{id}/revisions` | `revision` must equal `current_revision + 1` |
+| Confirm send | `POST /drafts/{id}/sent` | Admin only (or the agent service with `X-Initiator: admin`). `{revision, sent_at?, provider_account?, provider_message_id?}` |
+| Create proposal | `POST /proposals` | New revision. Older unsent revisions are superseded. |
+| Confirm proposal submitted | `POST /proposals/{id}/sent` | Admin only (or `X-Initiator: admin`). Needs an approved proposal. Moves the deal to Proposal sent. |
+| Pipeline metrics | `GET /reports?from=&to=` | Each metric has `count` and the `records` behind it. Money is grouped by currency. |
+| Request approval | `POST /approvals` | `{draft_id, revision}` or `{proposal_id}`. A repeated request returns the open request. |
+| List approvals | `GET /approvals?status=pending` | |
+| Decide approval | `POST /approvals/{id}/decision` | `{decision: approved / changes_requested / rejected, revision, comment?, lark_user_id?}`. A repeated click returns the stored result. |
+| Ban or unban a login | `POST /admin/users/{id}/ban` | Admin signed in to the CRM only. `{banned: true / false}`. Banning blocks sign-in and removes the person's role. |
+| Deliver events | `POST /outbox/dispatch` | Service token. Call every minute from a scheduler. |
+
+### Errors
+
+`{ "error": "message", "details": … }` with status `400` (bad JSON), `401` (bad or missing token),
+`403` (not allowed), `404`, `409` (version or revision conflict, or already decided), `422` (validation or rule violated).
+
+## Events (CRM → agent service)
+
+The outbox writes events in the same transaction as the change. `POST /outbox/dispatch` delivers
+them in order to `AGENT_EVENTS_URL` with `X-Signature: sha256=<HMAC-SHA256(AGENT_EVENTS_SECRET, body)>`.
+Failures back off exponentially. The receiver must verify the signature, deduplicate by `event_id`,
+persist the event, then acknowledge with a 2xx. Envelopes never contain message bodies. Fetch them
+through `GET /deals/{id}/context`.
+
+```json
+{
+  "event_id": "8a1c…",
+  "type": "buyer.replied",
+  "schema_version": 1,
+  "occurred_at": "2026-12-14T04:00:00Z",
+  "deal_id": "…",
+  "lead_id": null,
+  "record_version": 12,
+  "correlation_id": "task_75",
+  "data": { "activity_id": "…", "channel": "whatsapp", "buyer_signal": "positive" }
+}
+```
+
+Types: `lead.created`, `deal.created`, `deal.stage_changed`, `deal.owner_changed`, `deal.closed`,
+`deal.handoff_ready`, `buyer.replied`, `contact.suppressed`, `follow_up.created`, `follow_up.updated`,
+`follow_up.overdue`, `draft.revised`, `draft.sent`, `proposal.sent`, `approval.requested`,
+`approval.decided`, `duplicate.resolved`.
+
+`follow_up.overdue` comes from `crm.escalate_overdue_follow_ups()`, which pg_cron runs every 15 minutes
+with no model involved. It carries `escalate_to: "nadia"`.
+
+## Setup
+
+1. Run `supabase/setup.sql` in the Supabase SQL Editor (safe to re-run).
+2. Set environment variables on the CRM deployment (see `.env.example`):
+
+   | Variable | Purpose |
+   |---|---|
+   | `SUPABASE_SERVICE_ROLE_KEY` | Required by `/api/v1` |
+   | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Admin login. The account is created on the first API call if it doesn't exist, then linked to the `admin` team member. The admin is the only approver and owns every record agents create. The password is only used at creation, so changing it later in env does not reset it. |
+   | `ADMIN_LARK_USER_ID` | Optional. Lark open_id allowed to approve from Lark cards. |
+   | `CRM_API_TOKEN` | Agent service token (long random string) |
+   | `CRM_LARK_GATEWAY_TOKEN` | Separate token held only by the Lark gateway |
+   | `AGENT_EVENTS_URL`, `AGENT_EVENTS_SECRET` | Event delivery target and HMAC secret |
+
+3. Schedule `POST /api/v1/outbox/dispatch` (with the agent headers) every minute.

@@ -39,19 +39,32 @@ html {
   scroll-behavior: smooth;
 }
 
+/* Scrollbars: thin rounded thumb floating on a transparent track, themed via the
+   zinc variables so it matches dark and light mode. The transparent border insets
+   the thumb from the edge of rounded panels. */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 10px;
+  height: 10px;
 }
-::-webkit-scrollbar-track {
-  background: var(--zinc-900);
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--zinc-700);
-  border-radius: 3px;
+  background-color: var(--zinc-700);
+  border: 3px solid transparent;
+  border-radius: 9999px;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--zinc-600);
+  background-color: var(--zinc-600);
+}
+/* Firefox has no ::-webkit-scrollbar; give it the same colours. */
+@supports (-moz-appearance: none) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--zinc-700) transparent;
+  }
 }
 
 /* ── Dark theme (charcoal grayscale) ── */
@@ -126,13 +139,6 @@ html[data-theme="light"] body {
   color: #1a1714;
 }
 
-html[data-theme="light"] ::-webkit-scrollbar-track {
-  background: #e2ddd7;
-}
-
-html[data-theme="light"] ::-webkit-scrollbar-thumb {
-  background: #c8c3bc;
-}
 
 .scrollbar-none {
   -ms-overflow-style: none;

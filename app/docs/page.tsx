@@ -138,6 +138,9 @@ export default function DocsPage() {
         <p className="text-zinc-400 mt-2">
           Programmatic access to CRM data. No authentication headers required. All responses are JSON.
         </p>
+        <a href="/docs/v1" className="mt-4 inline-flex items-center gap-2 text-sm text-indigo-300 border border-indigo-800/60 bg-indigo-950/30 hover:bg-indigo-950/60 px-3 py-2 rounded-lg">
+          Agent API v1 (authenticated, used by the AI sales team) →
+        </a>
       </div>
 
       {/* Base URL */}

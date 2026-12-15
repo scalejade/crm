@@ -1,0 +1,672 @@
+openapi: 3.1.0
+info:
+  title: ScaleJade CRM integration API
+  version: 1.0.0
+  description: >
+    Contract between scalejade-crm and scalejade-agents. See docs/api-v1.md for rules,
+    authentication and events. Bump `version` on any breaking change and verify
+    compatibility in both deployment pipelines.
+servers:
+  - url: /api/v1
+    description: The site uses trailing slashes; call /api/v1/leads/ or follow 308 redirects.
+security:
+  - serviceToken: []
+  - userToken: []
+
+components:
+  securitySchemes:
+    serviceToken:
+      type: http
+      scheme: bearer
+      description: CRM_API_TOKEN. Requires the X-Actor header.
+    larkGatewayToken:
+      type: http
+      scheme: bearer
+      description: CRM_LARK_GATEWAY_TOKEN. Only for approval decisions.
+    userToken:
+      type: http
+      scheme: bearer
+      description: Supabase access token of a CRM user linked to a team member.
+  parameters:
+    Actor:
+      name: X-Actor
+      in: header
+      description: Agent key (nadia, raka, maya, adrian, clara). Required with serviceToken.
+      schema: { type: string }
+    Initiator:
+      name: X-Initiator
+      in: header
+      schema: { type: string }
+    TaskRef:
+      name: X-Task-Ref
+      in: header
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: Stable key per logical write. Retries return the stored response.
+      schema: { type: string }
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        details: {}
+    Money:
+      type: string
+      pattern: '^\d+(\.\d{1,2})?$'
+      examples: ['12000.00']
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+    TeamMember:
+      type: string
+      enum: [admin, nadia, raka, maya, adrian, clara]
+    DealStage:
+      type: string
+      enum: [New, Qualified, Contacted, Discovery, Solution review, Proposal sent, Negotiation, Won, Lost]
+    Evidence:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [vendor_request, buyer_brief, tender_notice, job_post, news, directory, event_note, conversation, other] }
+        strength: { type: string, enum: [strong, medium, weak] }
+        url: { type: string }
+        excerpt: { type: string }
+        published_at: { type: string, format: date-time }
+        note: { type: string }
+    LeadInput:
+      type: object
+      required: [title, source_type, source_name]
+      properties:
+        title: { type: string }
+        source_type: { type: string, enum: [manual, event, forwarded_brief, import, inbound, marketplace, procurement, community, referral, other] }
+        source_name: { type: string }
+        source_external_id: { type: string }
+        source_url: { type: string }
+        source_published_at: { type: string, format: date-time }
+        source_excerpt: { type: string }
+        source_owner: { type: string }
+        company_id: { type: string, format: uuid }
+        contact_id: { type: string, format: uuid }
+        owner: { $ref: '#/components/schemas/TeamMember' }
+        project: { type: string }
+        geography: { type: string }
+        buyer_role: { type: string }
+        vendor_intent: { type: string, enum: [explicit, inferred, none, unknown] }
+        technical_fit: { type: string }
+        procurement_route: { type: string }
+        eligibility: { type: string }
+        deadline_at: { type: string, format: date-time }
+        unknowns: { type: array, items: { type: string } }
+        decision: { type: string, enum: [pursue, research, monitor, skip] }
+        decision_reason: { type: string }
+        evidence: { type: array, items: { $ref: '#/components/schemas/Evidence' } }
+    Recipient:
+      type: object
+      properties:
+        contact_id: { type: string, format: uuid }
+        address: { type: string }
+        name: { type: string }
+    RevisionInput:
+      type: object
+      required: [channel, recipients, body]
+      properties:
+        channel: { type: string, enum: [email, whatsapp, linkedin, marketplace, other] }
+        recipients: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Recipient' } }
+        subject: { type: string }
+        body: { type: string }
+        attachments: { type: array, items: { type: object } }
+        commercial_terms:
+          type: object
+          properties:
+            currency: { $ref: '#/components/schemas/Currency' }
+            amount: { $ref: '#/components/schemas/Money' }
+            delivery_date: { type: string, format: date }
+            scope: { type: string }
+        change_note: { type: string }
+    AssessmentItem:
+      type: object
+      required: [statement, basis]
+      properties:
+        statement: { type: string }
+        basis: { type: string, enum: [buyer_confirmed, estimate, unknown] }
+        source: { type: string }
+    Event:
+      type: object
+      required: [event_id, type, schema_version, occurred_at]
+      properties:
+        event_id: { type: string, format: uuid }
+        type:
+          type: string
+          enum: [lead.created, deal.created, deal.stage_changed, deal.owner_changed, deal.closed, buyer.replied,
+                 deal.handoff_ready, contact.suppressed, follow_up.created, follow_up.updated, follow_up.overdue,
+                 draft.revised, draft.sent, proposal.sent, approval.requested, approval.decided, duplicate.resolved]
+        schema_version: { type: integer, const: 1 }
+        occurred_at: { type: string, format: date-time }
+        deal_id: { type: [string, 'null'], format: uuid }
+        lead_id: { type: [string, 'null'], format: uuid }
+        record_version: { type: [integer, 'null'] }
+        correlation_id: { type: [string, 'null'] }
+        data: { type: object }
+    DataResponse:
+      type: object
+      properties:
+        data: {}
+        created: { type: boolean }
+
+paths:
+  /contacts/search:
+    get:
+      summary: Resolve identity
+      parameters:
+        - $ref: '#/components/parameters/Actor'
+        - { name: email, in: query, schema: { type: string } }
+        - { name: phone, in: query, description: E.164, schema: { type: string } }
+        - { name: whatsapp_id, in: query, schema: { type: string } }
+        - { name: domain, in: query, schema: { type: string } }
+        - { name: name, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Candidates
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        contact: { type: object }
+                        match_reasons: { type: array, items: { type: string } }
+                        strength: { type: string, enum: [strong, weak] }
+                  resolved_contact_id: { type: [string, 'null'] }
+                  ambiguous: { type: boolean }
+                  escalate: { type: boolean }
+        default: { $ref: '#/components/responses/Error' }
+
+  /duplicates:
+    post:
+      summary: Flag a possible duplicate for review
+      parameters: [{ $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entity, record_a, record_b]
+              properties:
+                entity: { type: string, enum: [contact, company, lead] }
+                record_a: { type: string, format: uuid }
+                record_b: { type: string, format: uuid }
+                match_reasons: { type: array, items: { type: string } }
+      responses:
+        '201': { description: Flagged, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /duplicates/{id}/decision:
+    post:
+      summary: Resolve a duplicate review (admin or Clara)
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [merged, distinct] }
+                keep: { type: string, format: uuid, description: Required for merged; record_a or record_b }
+      responses:
+        '200': { description: Resolved, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /reports:
+    get:
+      summary: Pipeline metrics with the records behind each number
+      parameters:
+        - $ref: '#/components/parameters/Actor'
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        '200': { description: Metrics, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+
+  /leads:
+    post:
+      summary: Capture lead (deduplicated)
+      parameters: [{ $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/TaskRef' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LeadInput' } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '200': { description: Existing lead (duplicate source), content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+    get:
+      summary: List leads
+      parameters:
+        - $ref: '#/components/parameters/Actor'
+        - { name: status, in: query, schema: { type: string } }
+        - { name: owner, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 200 } }
+      responses:
+        '200': { description: Leads, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+
+  /leads/{id}:
+    patch:
+      summary: Update qualification
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/LeadInput' }
+                - type: object
+                  required: [expected_version]
+                  properties:
+                    expected_version: { type: integer }
+                    reason: { type: string }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /leads/{id}/convert:
+    post:
+      summary: Convert lead to deal
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: { type: integer }
+                title: { type: string }
+                stage: { $ref: '#/components/schemas/DealStage' }
+                owner: { $ref: '#/components/schemas/TeamMember' }
+                currency: { $ref: '#/components/schemas/Currency' }
+                value: { type: number }
+                next_action: { type: string }
+                next_review_at: { type: string, format: date-time }
+      responses:
+        '201': { description: Deal, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /deals/{id}:
+    patch:
+      summary: Change stage, owner or next action
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/Initiator' }, { $ref: '#/components/parameters/TaskRef' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: { type: integer }
+                stage: { $ref: '#/components/schemas/DealStage' }
+                owner: { $ref: '#/components/schemas/TeamMember' }
+                next_action: { type: [string, 'null'] }
+                next_review_at: { type: [string, 'null'], format: date-time }
+                waiting_reason: { type: [string, 'null'] }
+                forecast_status: { type: string, enum: [active, monitor, disqualified, do_not_contact] }
+                closed_reason: { type: string }
+                value: { type: number }
+                currency: { $ref: '#/components/schemas/Currency' }
+                title: { type: string }
+                company_id: { type: string, format: uuid }
+                source: { type: string }
+                reason: { type: string }
+                cancel_previous_owner_outreach: { type: boolean }
+      responses:
+        '200': { description: Updated deal, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /deals/{id}/context:
+    get:
+      summary: Inspect opportunity
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Actor'
+        - { name: activities, in: query, schema: { type: integer, maximum: 100 } }
+      responses:
+        '200': { description: Context, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /deals/{id}/assessments:
+    post:
+      summary: Record technical or commercial assessment (new revision)
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              properties:
+                kind: { type: string, enum: [technical, commercial] }
+                requirements: { type: array, items: { $ref: '#/components/schemas/AssessmentItem' } }
+                assumptions: { type: array, items: { $ref: '#/components/schemas/AssessmentItem' } }
+                exclusions: { type: array, items: { $ref: '#/components/schemas/AssessmentItem' } }
+                risks: { type: array, items: { $ref: '#/components/schemas/AssessmentItem' } }
+                dependencies: { type: array, items: { $ref: '#/components/schemas/AssessmentItem' } }
+                open_questions: { type: array, items: { $ref: '#/components/schemas/AssessmentItem' } }
+                effort_range: { type: string }
+                feasibility: { type: string, enum: [feasible, feasible_with_conditions, not_feasible, unknown] }
+                budget_amount: { type: [number, 'null'], description: null means unknown }
+                budget_currency: { $ref: '#/components/schemas/Currency' }
+                budget_basis: { type: string, enum: [buyer_confirmed, estimate] }
+                decision_maker: { type: string }
+                procurement_steps: { type: string }
+                timeline: { type: string }
+                summary: { type: string }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /activities:
+    post:
+      summary: Record interaction (deduplicated by provider message id)
+      parameters: [{ $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/TaskRef' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              properties:
+                deal_id: { type: string, format: uuid }
+                lead_id: { type: string, format: uuid }
+                contact_id: { type: string, format: uuid }
+                kind: { type: string, enum: [email, whatsapp, meeting, call, note, document, assignment, approval, status_change, other] }
+                direction: { type: string, enum: [inbound, outbound, internal] }
+                visibility: { type: string, enum: [internal, draft, delivered] }
+                buyer_signal:
+                  type: string
+                  enum: [positive, neutral, ambiguous, rejection, opt_out, reconnect_later]
+                  description: >
+                    Inbound only. positive → handed to Adrian, Raka's follow-ups cancelled; rejection → deal Lost;
+                    reconnect_later → reminder at reconnect_at; opt_out → contact suppressed.
+                reconnect_at: { type: string, format: date-time }
+                occurred_at: { type: string, format: date-time }
+                subject: { type: string }
+                body: { type: string }
+                provider: { type: string }
+                provider_account: { type: string }
+                provider_message_id: { type: string }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '200': { description: Already recorded, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /follow-ups:
+    post:
+      summary: Create follow-up
+      parameters: [{ $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/TaskRef' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, owner, due_at]
+              properties:
+                action: { type: string }
+                owner: { $ref: '#/components/schemas/TeamMember' }
+                due_at: { type: string, format: date-time }
+                time_zone: { type: string, default: Asia/Jakarta }
+                kind: { type: string, enum: [outreach, reply, internal, reminder] }
+                deal_id: { type: string, format: uuid }
+                lead_id: { type: string, format: uuid }
+                contact_id: { type: string, format: uuid }
+                draft_id: { type: string, format: uuid }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+    get:
+      summary: List follow-ups
+      parameters:
+        - $ref: '#/components/parameters/Actor'
+        - { name: status, in: query, description: Comma-separated, schema: { type: string, default: open } }
+        - { name: due_before, in: query, schema: { type: string, format: date-time } }
+        - { name: owner, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Follow-ups, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+
+  /follow-ups/{id}:
+    patch:
+      summary: Reschedule, reassign, cancel or close
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: { type: integer }
+                action: { type: string }
+                owner: { $ref: '#/components/schemas/TeamMember' }
+                due_at: { type: string, format: date-time }
+                time_zone: { type: string }
+                status: { type: string, enum: [open, paused, done, cancelled] }
+                completion_evidence: { type: string }
+                status_reason: { type: string }
+                reason: { type: string }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /drafts:
+    post:
+      summary: Create draft with revision 1
+      parameters: [{ $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/TaskRef' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/RevisionInput' }
+                - type: object
+                  required: [owner]
+                  properties:
+                    owner: { $ref: '#/components/schemas/TeamMember' }
+                    deal_id: { type: string, format: uuid }
+                    lead_id: { type: string, format: uuid }
+                    purpose: { type: string }
+                    follow_up_id: { type: string, format: uuid }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /drafts/{id}/revisions:
+    post:
+      summary: Save new immutable revision (expires older approvals)
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/RevisionInput' }
+                - type: object
+                  required: [revision]
+                  properties:
+                    revision: { type: integer, description: current_revision + 1 }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /drafts/{id}/sent:
+    post:
+      summary: Confirm the admin sent the approved revision
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Initiator' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision: { type: integer }
+                sent_at: { type: string, format: date-time }
+                provider_account: { type: string }
+                provider_message_id: { type: string }
+      responses:
+        '200': { description: Draft marked sent, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /proposals:
+    post:
+      summary: Create proposal revision
+      parameters: [{ $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deal_id, currency, scope]
+              properties:
+                deal_id: { type: string, format: uuid }
+                currency: { $ref: '#/components/schemas/Currency' }
+                amount: { $ref: '#/components/schemas/Money' }
+                scope: { type: string }
+                assumptions: { type: array, items: { type: string } }
+                exclusions: { type: array, items: { type: string } }
+                milestones: { type: array, items: { type: object } }
+                delivery_date: { type: string, format: date }
+                document_url: { type: string }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /proposals/{id}/sent:
+    post:
+      summary: Confirm the admin submitted the approved proposal
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Initiator' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sent_at: { type: string, format: date-time }
+      responses:
+        '200': { description: Proposal marked sent, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /approvals:
+    post:
+      summary: Request approval of an exact revision
+      parameters: [{ $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [draft_id, revision]
+                  properties:
+                    draft_id: { type: string, format: uuid }
+                    revision: { type: integer }
+                - type: object
+                  required: [proposal_id]
+                  properties:
+                    proposal_id: { type: string, format: uuid }
+      responses:
+        '201': { description: Requested, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '200': { description: Already pending, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+    get:
+      summary: List approvals
+      parameters:
+        - { name: status, in: query, schema: { type: string, default: pending } }
+      responses:
+        '200': { description: Approvals, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+
+  /approvals/{id}/decision:
+    post:
+      summary: Decide approval (admin only)
+      security:
+        - userToken: []
+        - larkGatewayToken: []
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision, revision]
+              properties:
+                decision: { type: string, enum: [approved, changes_requested, rejected] }
+                revision: { type: integer }
+                comment: { type: string }
+                lark_user_id: { type: string, description: Required with larkGatewayToken }
+      responses:
+        '200': { description: Decided (or replay of the same decision), content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outbox/dispatch:
+    post:
+      summary: Deliver pending events to the agent service
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200':
+          description: Delivery summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  delivered: { type: integer }
+                  failed: { type: integer }
+                  remaining: { type: integer }
+
+webhooks:
+  crmEvent:
+    post:
+      summary: Event delivered to AGENT_EVENTS_URL (POST /v1/events/crm on the agent service)
+      parameters:
+        - { name: X-Signature, in: header, required: true, description: 'sha256=<HMAC-SHA256(AGENT_EVENTS_SECRET, body)>', schema: { type: string } }
+        - { name: X-Event-Id, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/Event' } } }
+      responses:
+        '2XX': { description: Persisted; safe to mark delivered }

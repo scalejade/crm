@@ -1,6 +1,11 @@
 export type Json = string | number | boolean | null | { [key: string]: Json } | Json[]
 
-export type DealStage = 'Lead' | 'Discovery' | 'Proposal' | 'Negotiation' | 'Won' | 'Lost'
+export type DealStage =
+  | 'New' | 'Qualified' | 'Contacted' | 'Discovery' | 'Solution review'
+  | 'Proposal sent' | 'Negotiation' | 'Won' | 'Lost'
+
+export type TeamMemberKey = 'bisma' | 'nadia' | 'raka' | 'maya' | 'adrian' | 'clara'
+export type ForecastStatus = 'active' | 'monitor' | 'disqualified' | 'do_not_contact'
 
 export interface Database {
   crm: {
@@ -80,6 +85,16 @@ export interface Database {
           user_id: string
           last_contacted_at: string | null
           created_at: string
+          job_title: string | null
+          email_verified: boolean
+          phone_e164: string | null
+          whatsapp_id: string | null
+          preferred_channel: 'email' | 'whatsapp' | 'phone' | 'linkedin' | 'other' | null
+          language: string | null
+          time_zone: string | null
+          do_not_contact: boolean
+          dnc_scope: 'all' | 'email' | 'whatsapp' | 'phone' | 'linkedin' | null
+          dnc_reason: string | null
         }
         Insert: {
           id?: string
@@ -92,6 +107,15 @@ export interface Database {
           user_id: string
           last_contacted_at?: string | null
           created_at?: string
+          job_title?: string | null
+          email_verified?: boolean
+          phone_e164?: string | null
+          preferred_channel?: 'email' | 'whatsapp' | 'phone' | 'linkedin' | 'other' | null
+          language?: string | null
+          time_zone?: string | null
+          do_not_contact?: boolean
+          dnc_scope?: 'all' | 'email' | 'whatsapp' | 'phone' | 'linkedin' | null
+          dnc_reason?: string | null
         }
         Update: {
           id?: string
@@ -104,6 +128,15 @@ export interface Database {
           user_id?: string
           last_contacted_at?: string | null
           created_at?: string
+          job_title?: string | null
+          email_verified?: boolean
+          phone_e164?: string | null
+          preferred_channel?: 'email' | 'whatsapp' | 'phone' | 'linkedin' | 'other' | null
+          language?: string | null
+          time_zone?: string | null
+          do_not_contact?: boolean
+          dnc_scope?: 'all' | 'email' | 'whatsapp' | 'phone' | 'linkedin' | null
+          dnc_reason?: string | null
         }
         Relationships: []
       }
@@ -127,6 +160,7 @@ export interface Database {
           id: string
           email: string
           created_at: string
+          banned_at?: string | null
         }
         Insert: {
           id: string
@@ -261,6 +295,19 @@ export interface Database {
           contact_id: string | null
           user_id: string
           created_at: string
+          company_id: string | null
+          lead_id: string | null
+          owner: string | null
+          currency: string
+          source: string | null
+          next_action: string | null
+          next_review_at: string | null
+          waiting_reason: string | null
+          forecast_status: ForecastStatus
+          closed_reason: string | null
+          stage_changed_at: string
+          version: number
+          updated_at: string
         }
         Insert: {
           id?: string
@@ -271,6 +318,11 @@ export interface Database {
           contact_id?: string | null
           user_id: string
           created_at?: string
+          company_id?: string | null
+          owner?: string | null
+          currency?: string
+          next_action?: string | null
+          next_review_at?: string | null
         }
         Update: {
           id?: string
@@ -281,6 +333,14 @@ export interface Database {
           contact_id?: string | null
           user_id?: string
           created_at?: string
+          company_id?: string | null
+          owner?: string | null
+          currency?: string
+          next_action?: string | null
+          next_review_at?: string | null
+          waiting_reason?: string | null
+          forecast_status?: ForecastStatus
+          closed_reason?: string | null
         }
         Relationships: []
       }

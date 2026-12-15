@@ -15,6 +15,7 @@ import { useState, useEffect } from 'react'
 
 const externalItems = [
   { href: '/docs', label: 'API Docs', icon: Terminal },
+  { href: '/docs/v1', label: 'Agent API v1', icon: Terminal },
 ]
 
 // Live clock — shows the user's own local time only. Scheduling converts to UTC

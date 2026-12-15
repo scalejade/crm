@@ -6,6 +6,7 @@ import { ToastProvider } from '@/components/providers/toast-provider'
 import { ThemeProvider } from '@/lib/theme-context'
 import { BrandingProvider } from '@/lib/branding-context'
 import { PreferencesProvider } from '@/lib/preferences-context'
+import { DocumentTitle } from '@/components/providers/document-title'
 
 const geist = Geist({ subsets: ['latin'], variable: '--font-geist' })
 
@@ -22,6 +23,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <ThemeProvider>
           <PreferencesProvider>
             <BrandingProvider>
+              <DocumentTitle />
               <AuthProvider>
                 {children}
                 <ToastProvider />

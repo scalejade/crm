@@ -17,6 +17,7 @@ import {
   Users, ChevronLeft, ChevronRight,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { Select, opts } from '@/components/ui/select'
 
 const PAGE_SIZE = 18
 
@@ -79,14 +80,7 @@ function CompanyForm({ initial, onSave, onClose }: CompanyFormProps) {
         </div>
         <div className="space-y-1.5">
           <Label>Industry</Label>
-          <select
-            value={industry}
-            onChange={e => setIndustry(e.target.value)}
-            className="flex h-10 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          >
-            <option value="">Select industry...</option>
-            {INDUSTRIES.map(i => <option key={i} value={i}>{i}</option>)}
-          </select>
+          <Select value={industry} onValueChange={setIndustry} placeholder="Select industry..." options={opts(INDUSTRIES)} />
         </div>
         <div className="space-y-1.5">
           <Label>Country</Label>
