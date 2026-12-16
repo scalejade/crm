@@ -3,10 +3,11 @@
 //   ADMIN_EMAIL / ADMIN_PASSWORD  – login for the CRM dashboard. Created on first use if it
 //                                   does not exist. The password is only used to create the
 //                                   account; changing it later in env does NOT reset it.
-//   ADMIN_LARK_USER_ID (optional) – Lark open_id allowed to approve from Lark cards.
 //
-// The admin is the `admin` team member: the only approver, and the owner (user_id) of
-// every record agents create through /api/v1.
+// This account is the `admin` team member and the owner (user_id) of every record agents
+// create through /api/v1. Approving is not limited to it: every active human team member
+// with the admin role (can_approve) may approve or decline, in the CRM or from Lark once
+// their Lark ID is set in Settings → Users.
 import { ApiError, db } from '@/lib/api-v1'
 
 let pending: Promise<string> | null = null
@@ -36,9 +37,7 @@ async function ensureAdmin(): Promise<string> {
     if (!id) throw new ApiError(500, `Could not create admin account: ${error?.message ?? 'unknown error'}`)
   }
 
-  const link: Record<string, string> = { auth_user_id: id }
-  if (process.env.ADMIN_LARK_USER_ID) link.lark_user_id = process.env.ADMIN_LARK_USER_ID
-  const { error: linkErr } = await client.from('team_members').update(link).eq('key', 'admin')
+  const { error: linkErr } = await client.from('team_members').update({ auth_user_id: id }).eq('key', 'admin')
   if (linkErr) throw new ApiError(500, `Could not link admin team member: ${linkErr.message}`)
   return id
 }

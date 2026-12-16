@@ -18,7 +18,7 @@ The older `/api/contacts`, `/api/emails`, … routes are unchanged (see `api-ove
 | Caller | Header | Can do |
 |---|---|---|
 | Agent service | `Authorization: Bearer $CRM_API_TOKEN` + `X-Actor: <agent key>` | Everything except deciding approvals and marking a deal Won |
-| Lark gateway | `Authorization: Bearer $CRM_LARK_GATEWAY_TOKEN` | Only `POST /approvals/{id}/decision`, with the `lark_user_id` that clicked the card |
+| Lark gateway | `Authorization: Bearer $CRM_LARK_GATEWAY_TOKEN` | Only `POST /approvals/{id}/decision`, with the `lark_user_id` that clicked the card. Accepted only if it belongs to an active admin (set per person in Settings → Users → Edit, or `PUT /admin/members/{key}/lark`). |
 | Admin in the CRM | `Authorization: Bearer <Supabase access token>` | Everything, including approvals and confirming a send |
 
 Optional agent headers: `X-Initiator` (who asked, e.g. `admin`), `X-Task-Ref` (agent-service task id).
@@ -92,14 +92,15 @@ These hold for UI edits too, not only API calls.
 | Update follow-up | `PATCH /follow-ups/{id}` | `expected_version`. Reschedule, reassign or change status (`done` needs `completion_evidence`, while `paused` and `cancelled` need `status_reason`). |
 | Create draft | `POST /drafts` | `{owner, deal_id / lead_id, purpose, channel, recipients, subject, body, attachments, commercial_terms, follow_up_id?}` creates revision 1 |
 | Revise draft | `POST /drafts/{id}/revisions` | `revision` must equal `current_revision + 1` |
-| Confirm send | `POST /drafts/{id}/sent` | Admin only (or the agent service with `X-Initiator: admin`). `{revision, sent_at?, provider_account?, provider_message_id?}` |
+| Confirm send | `POST /drafts/{id}/sent` | Any admin (or the agent service with `X-Initiator: <that admin's team key>`, e.g. `admin`). `{revision, sent_at?, provider_account?, provider_message_id?}` |
 | Create proposal | `POST /proposals` | New revision. Older unsent revisions are superseded. |
-| Confirm proposal submitted | `POST /proposals/{id}/sent` | Admin only (or `X-Initiator: admin`). Needs an approved proposal. Moves the deal to Proposal sent. |
+| Confirm proposal submitted | `POST /proposals/{id}/sent` | Any admin (or `X-Initiator: <admin's team key>`). Needs an approved proposal. Moves the deal to Proposal sent. |
 | Pipeline metrics | `GET /reports?from=&to=` | Each metric has `count` and the `records` behind it. Money is grouped by currency. |
 | Request approval | `POST /approvals` | `{draft_id, revision}` or `{proposal_id}`. A repeated request returns the open request. |
 | List approvals | `GET /approvals?status=pending` | |
 | Decide approval | `POST /approvals/{id}/decision` | `{decision: approved / changes_requested / rejected, revision, comment?, lark_user_id?}`. A repeated click returns the stored result. |
 | Ban or unban a login | `POST /admin/users/{id}/ban` | Admin signed in to the CRM only. `{banned: true / false}`. Banning blocks sign-in and removes the person's role. |
+| Set a person's Lark ID | `PUT /admin/members/{key}/lark` | Admin only, from the CRM. `{lark_user_id: "ou_…" or null}`. Lets that admin approve from Lark cards. |
 | Deliver events | `POST /outbox/dispatch` | Service token. Call every minute from a scheduler. |
 
 ### Errors
@@ -235,8 +236,7 @@ with no model involved. It carries `escalate_to: "nadia"`.
    | Variable | Purpose |
    |---|---|
    | `SUPABASE_SERVICE_ROLE_KEY` | Required by `/api/v1` |
-   | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Admin login. The account is created on the first API call if it doesn't exist, then linked to the `admin` team member. The admin is the only approver and owns every record agents create. The password is only used at creation, so changing it later in env does not reset it. |
-   | `ADMIN_LARK_USER_ID` | Optional. Lark open_id allowed to approve from Lark cards. |
+   | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Admin login. The account is created on the first API call if it doesn't exist, then linked to the `admin` team member. This account owns every record agents create. Every user with the Admin role can approve or decline. The password is only used at creation, so changing it later in env does not reset it. |
    | `CRM_API_TOKEN` | Agent service token (long random string) |
    | `CRM_LARK_GATEWAY_TOKEN` | Separate token held only by the Lark gateway |
    | `AGENT_EVENTS_URL`, `AGENT_EVENTS_SECRET` | Event delivery target and HMAC secret |

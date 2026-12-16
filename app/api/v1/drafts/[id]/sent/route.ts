@@ -1,5 +1,5 @@
 import type { NextRequest } from 'next/server'
-import { authenticate, db, dbError, readJson, requireInt, route, ApiError } from '@/lib/api-v1'
+import { authenticate, db, dbError, readJson, requireInt, route, ApiError, isApprover } from '@/lib/api-v1'
 
 /**
  * Confirm that the admin sent the approved revision manually. Logs the delivered
@@ -11,8 +11,8 @@ export async function POST(req: NextRequest, ctx: RouteContext<'/api/v1/drafts/[
   return route('drafts.sent', async () => {
     const caller = await authenticate(req)
     if (caller.kind === 'lark') throw new ApiError(403, 'Not allowed for this caller')
-    if (caller.kind === 'service' && caller.initiator !== 'admin') {
-      throw new ApiError(403, 'Only the admin confirms a send (set X-Initiator: admin when relaying their confirmation)')
+    if (caller.kind === 'service' && !(await isApprover(caller.initiator))) {
+      throw new ApiError(403, 'Only an admin confirms a send (set X-Initiator to the admin\'s team key when relaying their confirmation)')
     }
     const body = await readJson(req)
     const revision = requireInt(body.revision, 'revision')

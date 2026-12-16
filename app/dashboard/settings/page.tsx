@@ -36,6 +36,7 @@ interface TeamMember {
   runtime: 'codex' | 'claude_code' | null
   can_approve: boolean
   auth_user_id: string | null
+  lark_user_id: string | null
   active: boolean
 }
 
@@ -107,6 +108,7 @@ function UserRow({ profile, member, isAdmin, isYou, onEdit, onBan, onChanged }: 
             </p>
             {isYou && <Pill tone="indigo">you</Pill>}
             {banned && <Pill tone="red">banned</Pill>}
+            {member?.can_approve && member.lark_user_id && role === 'admin' && <Pill>Lark</Pill>}
           </div>
           <p className="text-xs text-zinc-500 truncate">
             {member && role !== 'none' ? `${member.title} · ${profile.email}` : `Joined ${format(new Date(profile.created_at), 'MMM d, yyyy')}`}
@@ -184,16 +186,26 @@ function EditMemberForm({ target, onClose, onSaved }: {
 }) {
   const [name, setName] = useState(target.member.display_name)
   const [title, setTitle] = useState(target.member.title)
+  const [lark, setLark] = useState(target.member.lark_user_id ?? '')
   const [busy, setBusy] = useState(false)
+  const isAdmin = roleOf(target.member) === 'admin'
 
   const save = async () => {
     setBusy(true)
-    const { error } = await crmDb().rpc('set_user_role', {
-      p_user: target.profile.id, p_role: roleOf(target.member), p_display_name: name, p_title: title,
-    })
-    setBusy(false)
-    if (error) { toast.error(error.message); return }
-    toast.success('Saved'); onSaved(); onClose()
+    try {
+      const { error } = await crmDb().rpc('set_user_role', {
+        p_user: target.profile.id, p_role: roleOf(target.member), p_display_name: name, p_title: title,
+      })
+      if (error) throw new Error(error.message)
+      if (lark.trim() !== (target.member.lark_user_id ?? '')) {
+        await callV1(`/admin/members/${target.member.key}/lark`, { lark_user_id: lark.trim() || null }, 'PUT')
+      }
+      toast.success('Saved'); onSaved(); onClose()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -203,6 +215,15 @@ function EditMemberForm({ target, onClose, onSaved }: {
         <div className="space-y-3">
           <div className="space-y-1.5"><Label>Name</Label><Input value={name} onChange={e => setName(e.target.value)} placeholder="Bisma" /></div>
           <div className="space-y-1.5"><Label>Title</Label><Input value={title} onChange={e => setTitle(e.target.value)} placeholder="Founder" /></div>
+          <div className="space-y-1.5">
+            <Label>Lark ID</Label>
+            <Input value={lark} onChange={e => setLark(e.target.value)} placeholder="ou_…" className="font-mono" />
+            <p className="text-xs text-zinc-500">
+              {isAdmin
+                ? 'Their Lark open_id. With it, this admin can approve or decline from Lark cards. Leave empty to approve only in the CRM.'
+                : 'Only admins can approve from Lark. Saved now, it takes effect once this person is an admin.'}
+            </p>
+          </div>
         </div>
         <div className="flex justify-end gap-2 mt-6">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
@@ -309,7 +330,7 @@ function UsersTab() {
   const load = useCallback(async () => {
     const [p, t] = await Promise.all([
       supabase.schema('crm').from('user_profiles').select('*').order('created_at', { ascending: true }),
-      crmDb().from('team_members').select('key, display_name, title, kind, runtime, can_approve, auth_user_id, active').order('key'),
+      crmDb().from('team_members').select('key, display_name, title, kind, runtime, can_approve, auth_user_id, lark_user_id, active').order('key'),
     ])
     if (p.error) toast.error(p.error.message)
     else setProfiles(p.data ?? [])

@@ -183,3 +183,10 @@ export function route(name: string, fn: (req: Request) => Promise<{ status?: num
     }
   }
 }
+
+/** True when `key` is an active human team member with the admin role (can approve). */
+export async function isApprover(key: string | null | undefined): Promise<boolean> {
+  if (!key) return false
+  const { data } = await db().from('team_members').select('kind, can_approve, active').eq('key', key).maybeSingle()
+  return !!data && data.kind === 'human' && data.can_approve && data.active
+}
