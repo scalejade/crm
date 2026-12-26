@@ -1,11 +1,13 @@
 import type { NextRequest } from 'next/server'
-import { authenticate, db, dbError, route, ApiError } from '@/lib/api-v1'
+import { authenticate, db, dbError, requireDeliveryDeal, route, ApiError } from '@/lib/api-v1'
+import { isDelivery } from '@/lib/agent-scope'
 
 /** Everything an agent needs to act on one opportunity, plus the version to send back on writes. */
 export async function GET(req: NextRequest, ctx: RouteContext<'/api/v1/deals/[id]/context'>) {
   const { id } = await ctx.params
   return route('deals.context', async () => {
-    await authenticate(req)
+    const caller = await authenticate(req)
+    await requireDeliveryDeal(caller, id)
     const client = db()
     const activityLimit = Math.min(Number(new URL(req.url).searchParams.get('activities') ?? 20) || 20, 100)
 
@@ -24,7 +26,7 @@ export async function GET(req: NextRequest, ctx: RouteContext<'/api/v1/deals/[id
       client.from('proposals').select('*').eq('deal_id', id).order('revision', { ascending: false }),
       client.from('deal_stage_history').select('*').eq('deal_id', id).order('changed_at'),
       deal.lead_id
-        ? client.from('leads').select('*, lead_evidence(*)').eq('id', deal.lead_id).maybeSingle()
+        ? client.from('leads').select('*, lead_evidence(*), website_enquiries(intent, locale, service, origin_path, organization, budget_text, currency, timeline, received_at)').eq('id', deal.lead_id).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
       client.from('delivery_handoffs').select('*').eq('deal_id', id).maybeSingle(),
     ])
@@ -39,6 +41,22 @@ export async function GET(req: NextRequest, ctx: RouteContext<'/api/v1/deals/[id
     }))
     const latest = new Map<string, unknown>()
     for (const a of assessments.data ?? []) if (!latest.has(a.kind)) latest.set(a.kind, a)
+
+    // Delivery needs what was agreed, not the price, the sales conversation or the lead behind it.
+    if (isDelivery(caller)) {
+      return {
+        body: {
+          data: {
+            deal: { id: deal.id, title: deal.title, stage: deal.stage, company: deal.companies && { id: deal.companies.id, name: deal.companies.name } },
+            version: deal.version,
+            activities: (activities.data ?? []).filter(a => a.direction === 'internal' && a.kind === 'note'),
+            open_follow_ups: (followUps.data ?? []).filter(f => f.owner === 'daniel'),
+            assessments: latest.has('technical') ? { technical: latest.get('technical') } : {},
+            delivery_handoff: handoff.data,
+          },
+        },
+      }
+    }
 
     return {
       body: {

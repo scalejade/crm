@@ -8,6 +8,8 @@ import {
   CheckCircle2, XCircle, AlertTriangle, Rocket, Wallet, Target,
 } from 'lucide-react'
 import { callV1 } from '@/lib/v1-client'
+import { SERVICES, labelOf, serviceKeys } from '@/lib/commercial'
+import { PILOT_PROFILES, type PilotProfile } from '@/lib/integrations/pilot'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -535,25 +537,28 @@ function ToolsTab({ data, reload }: { data: Overview; reload: () => void }) {
 
 // ─── Prospecting ──────────────────────────────────────────────────────────────
 
-function ProfileDialog({ open, profile, onClose, onSaved }: { open: boolean; profile: Row | null; onClose: () => void; onSaved: () => void }) {
+function ProfileDialog({ open, profile, template, onClose, onSaved }: { open: boolean; profile: Row | null; template: PilotProfile | null; onClose: () => void; onSaved: () => void }) {
   return (
     <Dialog open={open} onOpenChange={o => { if (!o) onClose() }}>
-      <DialogContent className="max-w-xl">{open && <ProfileForm key={profile?.id ?? 'new'} profile={profile} onClose={onClose} onSaved={onSaved} />}</DialogContent>
+      <DialogContent className="max-w-xl">{open && <ProfileForm key={profile?.id ?? template?.name ?? 'new'} profile={profile} template={template} onClose={onClose} onSaved={onSaved} />}</DialogContent>
     </Dialog>
   )
 }
 
-function ProfileForm({ profile, onClose, onSaved }: { profile: Row | null; onClose: () => void; onSaved: () => void }) {
+function ProfileForm({ profile: saved, template, onClose, onSaved }: { profile: Row | null; template: PilotProfile | null; onClose: () => void; onSaved: () => void }) {
+  // A template only fills in the form. Nothing exists until it is saved.
+  const profile: Row | null = saved ?? template
   const [f, setF] = useState({
     name: profile?.name ?? '', markets: (profile?.markets ?? []).join(', '), industries: (profile?.industries ?? []).join(', '),
     size_min: profile?.company_size_min ?? '', size_max: profile?.company_size_max ?? '',
-    decision_makers: (profile?.decision_makers ?? []).join(', '), services: (profile?.services ?? []).join(', '),
+    decision_makers: (profile?.decision_makers ?? []).join(', '), services: (profile?.services ?? []).map((s: string) => labelOf(SERVICES, s)).join(', '),
     discovery_goal: String(profile?.discovery_goal ?? 100), qualification_goal: String(profile?.qualification_goal ?? 20),
     time: String(profile?.schedule_time ?? '08:00').slice(0, 5), time_zone: profile?.time_zone ?? 'Asia/Jakarta', notes: profile?.notes ?? '',
   })
   const [days, setDays] = useState<number[]>(profile?.schedule_days ?? [1, 2, 3, 4, 5])
   const [busy, setBusy] = useState(false)
   const set = (k: keyof typeof f, v: string) => setF(x => ({ ...x, [k]: v }))
+  const unknownServices = serviceKeys(csv(f.services)).review
   const save = async () => {
     setBusy(true)
     try {
@@ -564,26 +569,30 @@ function ProfileForm({ profile, onClose, onSaved }: { profile: Row | null; onClo
         discovery_goal: Number(f.discovery_goal), qualification_goal: Number(f.qualification_goal),
         schedule_days: [...days].sort(), schedule_time: f.time, time_zone: f.time_zone, notes: f.notes || null,
       }
-      if (profile) await callV1(`/admin/prospecting-profiles/${profile.id}`, body, 'PATCH')
-      else await callV1('/admin/prospecting-profiles', body)
+      if (saved) await callV1(`/admin/prospecting-profiles/${saved.id}`, body, 'PATCH')
+      else await callV1('/admin/prospecting-profiles', template ? { ...body, status: 'paused' } : body)
       toast.success('Saved'); onSaved(); onClose()
     } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
   }
   return (
     <>
-      <DialogHeader><DialogTitle>{profile ? 'Edit prospecting profile' : 'New prospecting profile'}</DialogTitle></DialogHeader>
+      <DialogHeader><DialogTitle>{saved ? 'Edit prospecting profile' : template ? 'New pilot profile (paused)' : 'New prospecting profile'}</DialogTitle></DialogHeader>
+      {template && !saved && <p className="text-xs text-amber-300 mb-3">Saved as paused: nothing runs until you resume it. The goal of three is a target, so the limit is also written in the notes.</p>}
       <div className="space-y-3">
         <Field label="Name"><Input value={f.name} onChange={e => set('name', e.target.value)} placeholder="SEA financial services" /></Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Markets"><Input value={f.markets} onChange={e => set('markets', e.target.value)} placeholder="Singapore, Indonesia, Australia" /></Field>
           <Field label="Industries"><Input value={f.industries} onChange={e => set('industries', e.target.value)} placeholder="Banking, fintech, insurance" /></Field>
           <Field label="Decision-makers"><Input value={f.decision_makers} onChange={e => set('decision_makers', e.target.value)} placeholder="CEO, CTO, CIO, Head of Engineering" /></Field>
-          <Field label="Services"><Input value={f.services} onChange={e => set('services', e.target.value)} placeholder="Software development, AI, cloud" /></Field>
+          <Field label="Services"><Input value={f.services} onChange={e => set('services', e.target.value)} placeholder={Object.values(SERVICES).slice(0, 2).join(', ')} /></Field>
           <Field label="Company size from"><Input value={f.size_min} onChange={e => set('size_min', e.target.value)} placeholder="20" /></Field>
           <Field label="to (employees)"><Input value={f.size_max} onChange={e => set('size_max', e.target.value)} placeholder="2000" /></Field>
           <Field label="Discover per run"><Input value={f.discovery_goal} onChange={e => set('discovery_goal', e.target.value)} /></Field>
           <Field label="Qualify per run"><Input value={f.qualification_goal} onChange={e => set('qualification_goal', e.target.value)} /></Field>
         </div>
+        {unknownServices.length > 0 && (
+          <p className="text-xs text-amber-300">Not one of our services, so agents will not match on it: {unknownServices.join(', ')}. Use {Object.values(SERVICES).join(', ')}.</p>
+        )}
         <Field label="Schedule">
           <div className="flex flex-wrap items-center gap-2">
             {DAYS.map((d, i) => (
@@ -603,7 +612,7 @@ function ProfileForm({ profile, onClose, onSaved }: { profile: Row | null; onClo
 }
 
 function ProspectingTab({ data, reload }: { data: Overview; reload: () => void }) {
-  const [dialog, setDialog] = useState<{ open: boolean; profile: Row | null }>({ open: false, profile: null })
+  const [dialog, setDialog] = useState<{ open: boolean; profile: Row | null; template?: PilotProfile }>({ open: false, profile: null })
   const act = async (fn: () => Promise<unknown>, ok: string) => {
     try { await fn(); toast.success(ok); reload() } catch (e) { toast.error((e as Error).message) }
   }
@@ -611,6 +620,14 @@ function ProspectingTab({ data, reload }: { data: Overview; reload: () => void }
     <div className="space-y-6">
       <Section title="Prospecting profiles" hint="Standing objectives. Raka runs them on schedule with the tools he is granted; Nadia reports results in Lark."
         action={<Button size="sm" variant="outline" onClick={() => setDialog({ open: true, profile: null })}><Plus className="w-3.5 h-3.5" /> New profile</Button>}>
+        {PILOT_PROFILES.some(t => !data.profiles.some(p => p.name === t.name)) && (
+          <div className="px-4 py-3 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+            <span>Start a small pilot from a template. It is created paused:</span>
+            {PILOT_PROFILES.filter(t => !data.profiles.some(p => p.name === t.name)).map(t => (
+              <Button key={t.name} size="sm" variant="outline" onClick={() => setDialog({ open: true, profile: null, template: t })}>{t.name.replace('Pilot · ', '')}</Button>
+            ))}
+          </div>
+        )}
         {data.profiles.length === 0 && <Empty text="No prospecting profiles yet." />}
         {data.profiles.map(p => (
           <div key={p.id} className={cn(ROW, p.status === 'paused' && 'opacity-60')}>
@@ -663,7 +680,7 @@ function ProspectingTab({ data, reload }: { data: Overview; reload: () => void }
           )
         })}
       </Section>
-      <ProfileDialog open={dialog.open} profile={dialog.profile} onClose={() => setDialog({ open: false, profile: null })} onSaved={reload} />
+      <ProfileDialog open={dialog.open} profile={dialog.profile} template={dialog.template ?? null} onClose={() => setDialog({ open: false, profile: null })} onSaved={reload} />
     </div>
   )
 }

@@ -23,6 +23,7 @@ import {
   Pencil, Ban, ShieldCheck, Plus, Power, PowerOff, PlugZap,
 } from 'lucide-react'
 import { useNavPrefs } from '@/lib/nav-prefs-context'
+import { useIsAdmin } from '@/lib/role-context'
 import { NAV_ITEMS } from '@/lib/nav-items'
 import { format } from 'date-fns'
 
@@ -709,6 +710,7 @@ function PreferencesTab() {
 
 function SidebarTab() {
   const { loaded, isTabVisible, setTabVisible } = useNavPrefs()
+  const isAdmin = useIsAdmin()
 
   const handleToggle = async (key: string, visible: boolean) => {
     try {
@@ -727,7 +729,7 @@ function SidebarTab() {
       <p className="text-sm text-zinc-400 mb-4">
         Choose which tabs appear in the sidebar. All tabs are shown by default.
       </p>
-      {NAV_ITEMS.map(({ key, label, icon: Icon, alwaysVisible }) => {
+      {NAV_ITEMS.filter(i => !i.adminOnly || isAdmin).map(({ key, label, icon: Icon, alwaysVisible }) => {
         const visible = alwaysVisible || isTabVisible(key)
         return (
           <div key={key} className="flex items-center justify-between gap-4 py-2">
@@ -756,18 +758,6 @@ function SidebarTab() {
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
-
-/** True when the signed-in user is an active admin (team member with approval rights). */
-function useIsAdmin() {
-  const { user } = useAuth()
-  const [isAdmin, setIsAdmin] = useState(false)
-  useEffect(() => {
-    if (!user) return
-    crmDb().from('team_members').select('can_approve, active, kind').eq('auth_user_id', user.id).maybeSingle()
-      .then(({ data }: { data: TeamMember | null }) => setIsAdmin(!!data && data.kind === 'human' && data.can_approve && data.active))
-  }, [user])
-  return isAdmin
-}
 
 export default function SettingsPage() {
   const isAdmin = useIsAdmin()

@@ -8,9 +8,10 @@ import { useAuth } from '@/lib/auth-context'
 import { useTheme } from '@/lib/theme-context'
 import { useBranding } from '@/lib/branding-context'
 import { useNavPrefs } from '@/lib/nav-prefs-context'
-import { NAV_ITEMS } from '@/lib/nav-items'
+import { useIsAdmin } from '@/lib/role-context'
+import { isActivePath, visibleNav } from '@/lib/nav-items'
 import { toast } from 'sonner'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 
 export function MobileNav() {
   const pathname = usePathname()
@@ -20,11 +21,21 @@ export function MobileNav() {
   const { companyName, logoUrl } = useBranding()
   const { isTabVisible } = useNavPrefs()
   const [open, setOpen] = useState(false)
+  const openButton = useRef<HTMLButtonElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
 
-  const visibleItems = NAV_ITEMS.filter(item => item.alwaysVisible || isTabVisible(item.key))
+  const groups = visibleNav(isTabVisible, useIsAdmin())
 
   // Close drawer on route change
   useEffect(() => { setOpen(false) }, [pathname])
+  useEffect(() => {
+    if (!open) return
+    const opener = openButton.current
+    closeButton.current?.focus()
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => { window.removeEventListener('keydown', onKey); opener?.focus() }
+  }, [open])
 
   const handleSignOut = async () => {
     await signOut()
@@ -37,7 +48,10 @@ export function MobileNav() {
       {/* Top app bar */}
       <header className="fixed top-0 left-0 right-0 z-40 flex items-center h-14 px-4 bg-zinc-900 border-b border-zinc-800 md:hidden">
         <button
+          ref={openButton}
           onClick={() => setOpen(true)}
+          aria-label="Open menu"
+          aria-expanded={open}
           className="p-2 -ml-2 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
         >
           <Menu className="w-5 h-5" />
@@ -63,7 +77,7 @@ export function MobileNav() {
       )}
 
       {/* Drawer */}
-      <aside className={cn(
+      <aside inert={!open} className={cn(
         'fixed top-0 left-0 z-50 h-full w-72 bg-zinc-900 flex flex-col transition-transform duration-300 md:hidden',
         open ? 'translate-x-0' : '-translate-x-full'
       )}>
@@ -78,7 +92,9 @@ export function MobileNav() {
           )}
           <span className="font-semibold text-zinc-100 text-lg ml-2.5 flex-1">{companyName}</span>
           <button
+            ref={closeButton}
             onClick={() => setOpen(false)}
+            aria-label="Close menu"
             className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
           >
             <X className="w-4 h-4" />
@@ -86,13 +102,19 @@ export function MobileNav() {
         </div>
 
         {/* Nav items */}
-        <nav className="flex-1 px-2 py-4 space-y-0.5 overflow-y-auto">
-          {visibleItems.map(({ href, label, icon: Icon, exact }) => {
-            const active = exact ? pathname === href : pathname.startsWith(href)
+        <nav aria-label="Main" className="flex-1 px-2 py-4 overflow-y-auto">
+          {groups.map(({ group, items }) => (
+          <div key={group} role="group" aria-label={group} className="space-y-0.5 pb-3">
+          <p className="px-3 pb-1 text-[11px] font-medium text-zinc-500">{group}</p>
+          {items.map(item => {
+            const { href, label, icon: Icon } = item
+            const active = isActivePath(item, pathname)
             return (
               <Link
                 key={href}
                 href={href}
+                onClick={() => setOpen(false)}
+                aria-current={active ? 'page' : undefined}
                 className={cn(
                   'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors',
                   active
@@ -105,6 +127,8 @@ export function MobileNav() {
               </Link>
             )
           })}
+          </div>
+          ))}
         </nav>
 
         {/* User + actions */}

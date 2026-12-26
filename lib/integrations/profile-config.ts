@@ -1,4 +1,5 @@
 import { ApiError } from '@/lib/api-v1'
+import { serviceKeys } from '@/lib/commercial'
 
 const LISTS = ['markets', 'industries', 'decision_makers', 'services'] as const
 const INTS = ['company_size_min', 'company_size_max', 'discovery_goal', 'qualification_goal'] as const
@@ -11,6 +12,11 @@ export function profilePatch(body: Record<string, unknown>): Record<string, unkn
     if (!(k in body)) continue
     if (!Array.isArray(body[k])) throw new ApiError(422, `${k} must be a list`)
     out[k] = (body[k] as unknown[]).map(v => String(v).trim()).filter(Boolean).slice(0, 50)
+  }
+  // Known labels are stored as keys. Other text is kept as written and shown for review.
+  if (out.services) {
+    const { keys, review } = serviceKeys(out.services as string[])
+    out.services = [...keys, ...review]
   }
   for (const k of INTS) {
     if (!(k in body)) continue

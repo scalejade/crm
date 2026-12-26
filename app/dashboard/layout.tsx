@@ -6,6 +6,7 @@ import { useAuth } from '@/lib/auth-context'
 import { Sidebar } from '@/components/layout/sidebar'
 import { MobileNav } from '@/components/layout/mobile-nav'
 import { NavPrefsProvider } from '@/lib/nav-prefs-context'
+import { RoleProvider } from '@/lib/role-context'
 import { Loader2 } from 'lucide-react'
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
@@ -29,6 +30,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   if (!user) return null
 
   return (
+    <RoleProvider>
     <NavPrefsProvider>
       <div className="flex h-screen bg-zinc-950 overflow-hidden">
         {/* Desktop sidebar */}
@@ -45,5 +47,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <MobileNav />
       </div>
     </NavPrefsProvider>
+    </RoleProvider>
   )
 }

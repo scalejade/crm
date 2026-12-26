@@ -6,6 +6,9 @@ contract as YAML at `/api/v1/openapi/`. Both are public and contain no secrets.
 The contract between `scalejade-crm` and the agent service (`scalejade-agents`).
 The machine-readable version is [`openapi-v1.yaml`](./openapi-v1.yaml). Change both together,
 and bump `info.version` in the OpenAPI file for any breaking change.
+[`contract-fixtures.json`](./contract-fixtures.json) holds example requests with the exact answers. The agent service and the
+website keep copies and test against them. After a change, run `node tests/contract-check.mjs` against a local CRM with an
+empty, disposable database, then copy the file to both.
 
 Base URL: `/api/v1/`. The site uses trailing slashes, so call paths with a final `/`
 (`/api/v1/leads/`) or follow `308` redirects, which keep the method and body. All bodies are JSON. Times are ISO 8601 in UTC. Money is a decimal
@@ -17,14 +20,22 @@ The older `/api/contacts`, `/api/emails`, … routes are unchanged (see `api-ove
 
 | Caller | Header | Can do |
 |---|---|---|
-| Agent service | `Authorization: Bearer $CRM_API_TOKEN` + `X-Actor: <agent key>` | Everything except deciding approvals and marking a deal Won |
+| Agent service | `Authorization: Bearer $CRM_API_TOKEN` + `X-Actor: <agent key>` | Everything except deciding approvals, converting a lead and marking a deal Won. Daniel and Victoria are limited further, see below. |
+| Website server | `Authorization: Bearer $CRM_WEBSITE_INTAKE_TOKEN` | Only `POST /intake/website`. No other token opens that route. |
 | Lark gateway | `Authorization: Bearer $CRM_LARK_GATEWAY_TOKEN` | Only `POST /approvals/{id}/decision`, with the `lark_user_id` that clicked the card. Accepted only if it belongs to an active admin (set per person in Settings → Users → Edit, or `PUT /admin/members/{key}/lark`). |
 | Admin in the CRM | `Authorization: Bearer <Supabase access token>` | Everything, including approvals and confirming a send |
 
 Optional agent headers: `X-Initiator` (who asked, e.g. `admin`), `X-Task-Ref` (agent-service task id).
 Both are stored in the audit log.
 
-`X-Actor` must be an active **agent** in `crm.team_members`: `nadia`, `raka`, `maya`, `adrian`, `clara`.
+`X-Actor` must be an active **agent** in `crm.team_members`: `nadia`, `raka`, `maya`, `adrian`, `clara`,
+`daniel` or `victoria`.
+
+- **Daniel** (delivery) may read the context of won deals, record internal notes on them, and list, create and update his own
+  delivery follow-ups. He sees the handoff, not commercial records.
+- **Victoria** (operations) may read provider usage and her own tool list.
+- Anything else answers `403` for these two.
+
 A model worker should never hold either token. The coordinator applies validated results.
 
 ## Write safety
@@ -33,7 +44,9 @@ A model worker should never hold either token. The coordinator applies validated
   body returns the stored response (`Idempotent-Replay: true`). The same key with a different body is a `422` error.
 - **Optimistic concurrency.** Deal, lead and follow-up updates require `expected_version`. A stale
   version returns `409` and includes `current_version`. Re-read the record and retry.
-- **Natural dedupe.** Leads dedupe on `(source_name, source_external_id)` (or on `source_url` when there is no external id).
+- **Conflicts.** A `409` is final for that request. Read the record again before deciding what to do.
+- **Natural dedupe.** Leads dedupe on `(source_name, source_external_id)` (or on `source_url` and
+  `project` when there is no external id, so two projects on one page stay separate).
   Activities dedupe on `(provider_account, provider_message_id)`. A duplicate returns `200` with `created: false`.
 
 ## Rules enforced by the database
@@ -80,22 +93,27 @@ These hold for UI edits too, not only API calls.
 | Flag duplicate | `POST /duplicates` | `{entity, record_a, record_b, match_reasons}`. Records are never merged automatically. |
 | Resolve duplicate | `POST /duplicates/{id}/decision` | Admin or Clara. `{decision: merged / distinct, keep?}`. A merge keeps `keep` and moves all history to it. |
 | Capture lead | `POST /leads` | `{title, source_type, source_name, source_external_id?, source_url?, …, evidence: [{kind, strength, url, excerpt}]}` |
-| List leads | `GET /leads?status=&owner=` | |
+| Read one lead | `GET /leads/{id}` | The exact lead, any age, with evidence, contact, company, website enquiry, `suppression {suppressed, scope, since}` and `deal`. A merged id returns the kept lead with `resolved_from`. Use this for a late reply, never the list. |
+| List leads | `GET /leads?status=&owner=` | The newest, at most 200 |
 | Qualify lead | `PATCH /leads/{id}` | `expected_version`, and `decision` + `decision_reason` (pursue / research / monitor / skip) |
-| Convert lead | `POST /leads/{id}/convert` | Creates a deal. Earlier activities, follow-ups and drafts move to it. |
+| Convert lead | `POST /leads/{id}/convert` | Signed-in people only; the service token gets `403`. Creates a deal, and a repeat returns the same one. Earlier activities, follow-ups and drafts move to it. |
 | Deal context | `GET /deals/{id}/context` | Deal, participants, lead and evidence, latest activities, open follow-ups, current drafts, assessments, proposals, stage history, delivery handoff, `version` |
-| Change deal | `PATCH /deals/{id}` | `expected_version`, any of `stage, owner, next_action, next_review_at, waiting_reason, forecast_status, closed_reason, value, currency, …`, `reason`, `cancel_previous_owner_outreach` |
+| Change deal | `PATCH /deals/{id}` | `expected_version`, any of `stage, owner, next_action, next_review_at, waiting_reason, forecast_status, closed_reason, value, value_status, currency, …`, any classification field, `reason`, `cancel_previous_owner_outreach` |
 | Record assessment | `POST /deals/{id}/assessments` | `kind: technical / commercial`. List items are `{statement, basis: buyer_confirmed / estimate / unknown}`. |
-| Record interaction | `POST /activities` | `kind, direction, visibility, buyer_signal?, reconnect_at?, provider_account?, provider_message_id?` |
+| Record interaction | `POST /activities` | `kind, channel?, direction, visibility, buyer_signal?, reconnect_at?, provider_account?, provider_message_id?` |
 | Create follow-up | `POST /follow-ups` | `{action, owner, due_at, time_zone, kind: outreach / reply / internal / reminder, deal_id / lead_id / contact_id, draft_id?}` |
 | List follow-ups | `GET /follow-ups?status=open&due_before=&owner=` | Answers "who needs a reply today?" |
 | Update follow-up | `PATCH /follow-ups/{id}` | `expected_version`. Reschedule, reassign or change status (`done` needs `completion_evidence`, while `paused` and `cancelled` need `status_reason`). |
 | Create draft | `POST /drafts` | `{owner, deal_id / lead_id, purpose, channel, recipients, subject, body, attachments, commercial_terms, follow_up_id?}` creates revision 1 |
 | Revise draft | `POST /drafts/{id}/revisions` | `revision` must equal `current_revision + 1` |
-| Confirm send | `POST /drafts/{id}/sent` | Any admin (or the agent service with `X-Initiator: <that admin's team key>`, e.g. `admin`). `{revision, sent_at?, provider_account?, provider_message_id?}` |
+| Confirm a manual send | `POST /drafts/{id}/sent` | Any admin (or the agent service with `X-Initiator: <that admin's team key>`, e.g. `admin`). `{revision, sent_at?, provider_account?, provider_message_id?}` |
+| Send email automatically | `POST /drafts/{id}/sent` with `phase` | See [Automated email](#automated-email) |
+| Supported features | `GET /capabilities` | `{data: {draft_send_phases: true}}`. A missing or false value, or `404`, means: do not try. |
+| Receive a website enquiry | `POST /intake/website` | See [Website enquiries](#website-enquiries) |
 | Create proposal | `POST /proposals` | New revision. Older unsent revisions are superseded. |
 | Confirm proposal submitted | `POST /proposals/{id}/sent` | Any admin (or `X-Initiator: <admin's team key>`). Needs an approved proposal. Moves the deal to Proposal sent. |
-| Pipeline metrics | `GET /reports?from=&to=` | Each metric has `count` and the `records` behind it. Money is grouped by currency. |
+| Pipeline metrics | `GET /reports?from=&to=` | Each metric has `count` and the `records` behind it. Money is grouped by currency. Unpriced deals are in `open_pipeline.unpriced_count` and in no total. |
+| Sales funnel | `GET /reports/funnel?group_by=&from=&to=&cutoff=` | See [Funnel](#funnel) |
 | Request approval | `POST /approvals` | `{draft_id, revision}` or `{proposal_id}`. A repeated request returns the open request. |
 | List approvals | `GET /approvals?status=pending` | |
 | Decide approval | `POST /approvals/{id}/decision` | `{decision: approved / changes_requested / rejected, revision, comment?, lark_user_id?}`. A repeated click returns the stored result. |
@@ -103,10 +121,108 @@ These hold for UI edits too, not only API calls.
 | Set a person's Lark ID | `PUT /admin/members/{key}/lark` | Admin only, from the CRM. `{lark_user_id: "ou_…" or null}`. Lets that admin approve from Lark cards. |
 | Deliver events | `POST /outbox/dispatch` | Service token. Call every minute from a scheduler. |
 
+### Commercial classification (optional)
+
+Every field below is optional, so clients that don't send them keep working. They are accepted by
+`POST /leads`, `PATCH /leads/{id}`, `POST /leads/{id}/convert` and `PATCH /deals/{id}`, carried from the lead
+to the deal on conversion, and returned by `GET /deals/{id}/context`.
+
+| Field | Values |
+|---|---|
+| `buyer_type` | `institution`, `agency_integrator`, `direct_business`. Classify the party that pays ScaleJade for this opportunity. |
+| `market_country` | Two-letter country of the contracting buyer (`SG`). `geography` stays free text. |
+| `market_time_zone` | IANA name (`Asia/Singapore`) |
+| `service` | `enterprise_systems`, `applied_ai`, `data_integration`, `engineering_partnerships` |
+| `secondary_capabilities` | List of short labels |
+| `engagement_type` | `paid_assessment`, `proof_of_concept`, `fixed_scope`, `subcontracted`, `maintenance`, `monthly` |
+| `acquisition_channel` | `referral`, `website`, `linkedin`, `marketplace`, `procurement`, `event`, `community`, `outbound`, `other`. Left out at capture, it is set from `source_type` where that is clear. |
+| `commercial_brief` | Object of text answers, merged key by key. Any opportunity: `buyer_problem`, `proposed_deliverable`, `acceptance_criteria`, `buying_route`, `open_questions`. Direct institutions: `sponsor`, `budget_owner`, `funding_status`, `procurement_path`, `eligibility`, `existing_relationship`, `decision_deadline`. Partners: `contracting_partner`, `end_customer`, `work_package`, `subcontracting_permission`, `payment_terms`, `repeat_potential`. Overseas: `remote_eligibility`, `submission_rules`, `payment_method`, `fees`, `expected_hours`, `follow_on_potential`. |
+
+Leave out what you don't know. `"unknown"` is accepted and stored as `null`. Never guess a currency from a country.
+
+**Value.** A deal's `value` and `currency` can be `null`. `value_status` says what the amount is: `unknown`,
+`internal_estimate`, `quoted` or `agreed`. Clients that send only `value` and `currency` get
+`internal_estimate`. A value of `0` or `null` means unpriced. An amount without a currency is a `422`.
+
+**Deals only.** `loss_category` goes with `closed_reason`. `scope_confirmed_activity_id` points to an inbound message or
+a meeting on the same deal in which the buyer confirmed the scope. `repeat_of_deal_id` links a repeat order to the earlier deal.
+
+**Interaction channel.** `channel` on `POST /activities` keeps `linkedin` and `marketplace` apart when `kind` is
+`other`. It defaults from `kind`. The `buyer.replied` event reports the same channel.
+
+```json
+{
+  "title": "Order API integration",
+  "source_type": "marketplace", "source_name": "example-market", "source_external_id": "job-1042",
+  "buyer_type": "agency_integrator", "market_country": "SG", "market_time_zone": "Asia/Singapore",
+  "service": "data_integration", "engagement_type": "subcontracted",
+  "commercial_brief": { "work_package": "Sync orders between two systems", "payment_terms": "Unknown, ask" }
+}
+```
+
+### Funnel
+
+`data.groups[]` has `key`, `approached` and `inbound`; `data.total` has the same two parts. Each part has
+`opportunities`, `replied`, `positive`, `meetings`, `proposals`, `wins` and `losses`, all with `count` and `records`.
+A part with no opportunities is `null`.
+
+- `approached` holds opportunities whose first contact was our confirmed message or submitted bid, between `from` and `to`.
+  Drafts, internal notes, simulated leads and repeated messages are not counted. Buyers who wrote first are under `inbound`.
+- Outcomes are counted up to `cutoff` (default: now), even when they fall after `to`.
+- A lead and the deal it became are one opportunity. Proposal revisions count once.
+- Records without a value for the chosen `group_by` are under `unknown`.
+
+Contracts, invoices, receipts, costs, hourly rates, targets, partner terms and founder capacity are not in this API. They are
+visible only to signed-in CRM admins in the dashboard.
+
+### Automated email
+
+One approved draft revision is sent in two steps, so the timeline shows only mail that a mail server accepted.
+
+1. Check `GET /capabilities`. Stop unless `draft_send_phases` is `true`.
+2. **Reserve**: `{phase: "reserve", revision, provider_account, provider_message_id}` with `X-Actor` set to the draft's owner and
+   `X-Initiator` to the approver's team key. The CRM checks the approval, the revision, that you own the draft, and every recipient, including
+   opt-outs and paused outreach. It does not know which address belongs to which agent: the agent service checks that. Send only if the answer has `state: "reserved"`. Repeat the call right before each attempt.
+3. Send the message with that message id.
+4. **Finalize**: `{phase: "finalize", reservation_id, provider_message_id, revision, outcome, occurred_at, detail?}`
+
+| `outcome` | Use it when | Effect |
+|---|---|---|
+| `accepted` | The mail server took the message | One sent activity, linked follow-ups closed, one `draft.sent` event. It doesn't mean the message was delivered. |
+| `failed` | It certainly did not go out | The draft stays approved. A new attempt needs a new message id. |
+| `uncertain` | Nobody can tell | No new attempt until a person settles it in the Inbox, under *Emails to check* |
+
+Repeat *finalize* until it is answered. The same outcome again changes nothing, and a different one is a `409`. Both phases are answered
+from the attempt's current state, not from a stored reply. An opt-out after `accepted` does not erase the activity.
+
+Set `CRM_REQUIRE_DRAFT_SEND_PHASES=true` once the agent service uses two steps. The CRM then refuses one-step confirmations from the
+service token. People can still confirm manual sends.
+
+### Website enquiries
+
+`POST /intake/website` takes one enquiry from the website's server, with `Idempotency-Key: website:<submission_id>`.
+
+```json
+{
+  "submission_id": "7a961cb7-2fa9-4808-83f6-5a68d8156baf", "email": "buyer@example.com", "organization": "Example Agency",
+  "intent": "partner", "service": "data_integration", "locale": "en", "origin_path": "/partners",
+  "description": "We need a partner to integrate two order APIs.", "budget_text": "500–750", "currency": "USD", "timeline": "Next month"
+}
+```
+
+- Required: `submission_id`, `email`, `intent`, `locale` and `description`. Unknown fields are refused.
+- The answer is `{"data": {"id": "<receipt>"}, "created": true}` and says nothing about the CRM's records.
+- The same content again returns `200` and the same receipt. Different content under the same id is a `409` and changes nothing.
+- The enquiry becomes an inbound lead for Adrian. If Adrian is not active or the contact has opted out, it goes to the admin.
+- The original enquiry stays on the lead (`website_enquiries`) and is kept after conversion. The budget stays text, the organization is not
+  matched to a company, and the language never sets a country.
+- Without `CRM_WEBSITE_INTAKE_TOKEN`, or when it equals another token, the route answers `503`.
+
 ### Errors
 
 `{ "error": "message", "details": … }` with status `400` (bad JSON), `401` (bad or missing token),
-`403` (not allowed), `404`, `409` (version or revision conflict, or already decided), `422` (validation or rule violated).
+`403` (not allowed), `404`, `409` (version or revision conflict, or already decided), `422` (validation or rule violated), `429`
+(too many enquiries) or `503` (website intake not configured).
 
 ## Integrations and agent tools
 
@@ -152,6 +268,7 @@ The maximum charge is reserved atomically before every dispatch:
 | Operation | Endpoint | Notes |
 |---|---|---|
 | Get work | `GET /prospecting/assignments` | Queues every scheduled window that is due (one run per profile and window, never twice) and returns queued runs, with their profile, for profiles you own or are accountable for. |
+| See what is scheduled | `GET /prospecting/profiles` | Nadia and Raka. Only reads: `scheduler`, `queued_runs`, `running_runs`, `last_run`, and `services_to_review` for service names the CRM doesn't know. Check it before starting a similar search. |
 | Claim | `POST /prospecting-runs/{id}/claim` | Exactly one claimant wins. A repeat by the same agent returns the claim. |
 | Report | `PATCH /prospecting-runs/{id}` | `{status: completed / partial / blocked / failed, summary}`. The summary covers sources searched, unique candidates, duplicates, qualified, spend per unit, shortfalls, failures, coverage warnings and next steps. A successful empty search is `completed` with `qualified: 0`. |
 | Run details | `GET /prospecting-runs/{id}` | Includes the tool runs linked to it |
@@ -159,7 +276,8 @@ The maximum charge is reserved atomically before every dispatch:
 Discovered leads go through `POST /leads` with:
 - `source_type: "discovery"` and `source_name`
 - `source_external_id`: the provider record id
-- `tool_run_id` and `prospecting_run_id`
+- `tool_run_id` and `prospecting_run_id`, only when the CRM made them. A search the agent service scheduled itself goes in
+  `agent_objective_ref` (`O-7`). All three stay on the lead after conversion.
 - the qualification fields: `qualification_score` (0–100), `score_reasoning`, `buying_signals`, `inferred_needs`, `relevant_service`, `recommended_action`, `company_size` and `decision_maker_name`
 - `company: {name, domain, country, industry, size}` and `contact: {name, title, email, email_status, linkedin_url}`
 
@@ -228,9 +346,13 @@ Types: `tool_run.reserved`, `prospecting.requested`, `prospecting.reported`, `le
 `follow_up.overdue` comes from `crm.escalate_overdue_follow_ups()`, which pg_cron runs every 15 minutes
 with no model involved. It carries `escalate_to: "nadia"`.
 
+`lead.created` carries `source_type`, `source_name`, `owner` and `contact_suppressed`, so a receiver can tell whether an agent may
+reply. `deal.handoff_ready` is written once per deal, even if the deal is reopened and won again.
+
 ## Setup
 
-1. Run `supabase/setup.sql` in the Supabase SQL Editor (safe to re-run).
+1. New installation: run `supabase/setup.sql` in the Supabase SQL Editor (safe to re-run). Existing one: back up, then run the files in
+   `supabase/upgrades/` in number order. See [rollout-2027.md](./rollout-2027.md).
 2. Set environment variables on the CRM deployment (see `.env.example`):
 
    | Variable | Purpose |
@@ -239,6 +361,8 @@ with no model involved. It carries `escalate_to: "nadia"`.
    | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Admin login. The account is created on the first API call if it doesn't exist, then linked to the `admin` team member. This account owns every record agents create. Every user with the Admin role can approve or decline. The password is only used at creation, so changing it later in env does not reset it. |
    | `CRM_API_TOKEN` | Agent service token (long random string) |
    | `CRM_LARK_GATEWAY_TOKEN` | Separate token held only by the Lark gateway |
+   | `CRM_WEBSITE_INTAKE_TOKEN` | Held by the website's server. Opens `POST /intake/website` only. Must differ from the other tokens. |
+   | `CRM_REQUIRE_DRAFT_SEND_PHASES` | `true` refuses one-step send confirmations from the agent service. Off by default. |
    | `AGENT_EVENTS_URL`, `AGENT_EVENTS_SECRET` | Event delivery target and HMAC secret |
    | `CRM_CREDENTIALS_KEY` | Encrypts provider credentials (`openssl rand -base64 32`). Keep a backup; losing it means re-entering provider keys. `CRM_CREDENTIALS_KEY_VERSION` / `CRM_CREDENTIALS_PREVIOUS_KEYS` for rotation. |
 

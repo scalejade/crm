@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { Suspense, useEffect, useState, useCallback } from 'react'
+import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/lib/auth-context'
 import type { Company } from '@/types/database'
@@ -10,7 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { toast } from 'sonner'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import {
   Plus, Search, Building2, Globe, Mail, Phone,
   MapPin, Briefcase, Pencil, Trash2, Loader2,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Select, opts } from '@/components/ui/select'
+import { PartnerList } from '@/components/crm/partners'
 
 const PAGE_SIZE = 18
 
@@ -214,7 +216,8 @@ const CONTACT_FILTER_LABELS: Record<ContactFilter, string> = {
   high: '> 10',
 }
 
-export default function CompaniesPage() {
+function CompaniesView() {
+  const partners = useSearchParams().get('view') === 'partners'
   const { user } = useAuth()
   const router = useRouter()
 
@@ -296,6 +299,14 @@ export default function CompaniesPage() {
         </Dialog>
       </div>
 
+      <nav aria-label="Company views" className="flex gap-1 border-b border-zinc-800 mb-5">
+        {([['All companies', '/dashboard/companies', !partners], ['Partners', '/dashboard/companies?view=partners', partners]] as const).map(([label, href, active]) => (
+          <Link key={href} href={href} aria-current={active ? 'page' : undefined}
+            className={cn('px-3 py-2 text-sm border-b-2 -mb-px', active ? 'border-indigo-500 text-zinc-100' : 'border-transparent text-zinc-400 hover:text-zinc-200')}>{label}</Link>
+        ))}
+      </nav>
+
+      {partners ? <PartnerList /> : <>
       {/* Search + filter bar */}
       <div className="flex flex-col sm:flex-row gap-3 mb-5">
         <div className="relative flex-1">
@@ -401,6 +412,8 @@ export default function CompaniesPage() {
         </div>
       )}
 
+      </>}
+
       {/* Edit dialog */}
       <Dialog open={!!editCompany} onOpenChange={open => { if (!open) setEditCompany(null) }}>
         <DialogContent className="max-w-2xl min-h-[540px]">
@@ -416,4 +429,8 @@ export default function CompaniesPage() {
       </Dialog>
     </div>
   )
+}
+
+export default function CompaniesPage() {
+  return <Suspense><CompaniesView /></Suspense>
 }

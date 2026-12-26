@@ -108,6 +108,18 @@ html[data-theme="dark"] body {
 [data-theme="light"] {
   color-scheme: light;
 
+  /* Status text: the pale shades made for dark backgrounds are unreadable on light ones. */
+  --color-amber-300: #92400e;
+  --color-amber-400: #92400e;
+  --color-emerald-300: #065f46;
+  --color-emerald-400: #047857;
+  --color-red-300: #991b1b;
+  --color-red-400: #b91c1c;
+  --color-sky-400: #0369a1;
+  /* Badge backgrounds behind that text. */
+  --color-amber-900: #fcd34d;
+  --color-red-950: #fca5a5;
+
   --zinc-950: #fafaf9;
   --zinc-900: #f0ede8;
   --zinc-800: #e2ddd7;

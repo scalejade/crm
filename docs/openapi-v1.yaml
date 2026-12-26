@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ScaleJade CRM integration API
-  version: 1.0.0
+  version: 1.2.0
   description: >
     Contract between scalejade-crm and scalejade-agents. See docs/api-v1.md for rules,
     authentication and events. Bump `version` on any breaking change and verify
@@ -19,6 +19,10 @@ components:
       type: http
       scheme: bearer
       description: CRM_API_TOKEN. Requires the X-Actor header.
+    websiteToken:
+      type: http
+      scheme: bearer
+      description: CRM_WEBSITE_INTAKE_TOKEN. Opens POST /intake/website and nothing else. No other token opens that route.
     larkGatewayToken:
       type: http
       scheme: bearer
@@ -31,7 +35,7 @@ components:
     Actor:
       name: X-Actor
       in: header
-      description: Agent key (nadia, raka, maya, adrian, clara). Required with serviceToken.
+      description: Agent key (nadia, raka, maya, adrian, clara, daniel, victoria). Required with serviceToken. Daniel and Victoria may call only the routes listed in docs/api-v1.md.
       schema: { type: string }
     Initiator:
       name: X-Initiator
@@ -87,8 +91,33 @@ components:
         excerpt: { type: string }
         published_at: { type: string, format: date-time }
         note: { type: string }
+    Classification:
+      type: object
+      description: >
+        Optional commercial fields on leads and deals. Omit a field that is not known; "unknown"
+        is stored as null. Never infer a currency or a country from the other.
+      properties:
+        buyer_type: { type: [string, 'null'], enum: [institution, agency_integrator, direct_business, unknown, null], description: The party paying ScaleJade for this opportunity }
+        market_country: { type: [string, 'null'], pattern: '^[A-Za-z]{2}$', description: ISO 3166-1 alpha-2 country of the contracting buyer, examples: [SG] }
+        market_time_zone: { type: [string, 'null'], description: IANA time zone, examples: [Asia/Singapore] }
+        service: { type: [string, 'null'], enum: [enterprise_systems, applied_ai, data_integration, engineering_partnerships, unknown, null], description: One primary service }
+        secondary_capabilities: { type: array, items: { type: string } }
+        engagement_type: { type: [string, 'null'], enum: [paid_assessment, proof_of_concept, fixed_scope, subcontracted, maintenance, monthly, unknown, null] }
+        acquisition_channel: { type: [string, 'null'], enum: [referral, website, linkedin, marketplace, procurement, event, community, outbound, other, unknown, null], description: How the opportunity was found. Separate from the channel of each interaction. }
+        commercial_brief:
+          type: object
+          description: Text answers by known key. Updates merge key by key; null removes a key. Keys are listed in docs/api-v1.md.
+          additionalProperties: { type: [string, 'null'] }
+    ValueStatus:
+      type: string
+      enum: [unknown, internal_estimate, quoted, agreed]
+      description: Basis of the deal value. Anything except unknown needs value and currency.
+    LossCategory:
+      type: [string, 'null']
+      enum: [no_response, budget_unavailable, price, no_current_need, incumbent, competitor, procurement_ineligible, offshore_restriction, capacity, payment_risk, postponed, other, null]
     LeadInput:
       type: object
+      allOf: [{ $ref: '#/components/schemas/Classification' }]
       required: [title, source_type, source_name]
       properties:
         title: { type: string }
@@ -110,10 +139,42 @@ components:
         procurement_route: { type: string }
         eligibility: { type: string }
         deadline_at: { type: string, format: date-time }
+        prospecting_run_id: { type: string, format: uuid, description: The CRM run that found this lead }
+        tool_run_id: { type: string, format: uuid, description: The CRM tool run that found this lead }
+        agent_objective_ref: { type: string, pattern: '^O-[0-9]{1,9}$', description: The agent service's own search objective. Never a CRM id., examples: [O-7] }
         unknowns: { type: array, items: { type: string } }
         decision: { type: string, enum: [pursue, research, monitor, skip] }
         decision_reason: { type: string }
         evidence: { type: array, items: { $ref: '#/components/schemas/Evidence' } }
+    WebsiteEnquiry:
+      type: object
+      additionalProperties: false
+      required: [submission_id, email, intent, locale, description]
+      properties:
+        submission_id: { type: string, format: uuid }
+        email: { type: string, maxLength: 254 }
+        name: { type: string, maxLength: 120 }
+        organization: { type: string, maxLength: 160 }
+        intent: { type: string, enum: [project, partner] }
+        service: { type: string, enum: [enterprise_systems, applied_ai, data_integration, engineering_partnerships] }
+        locale: { type: string, enum: [en, id], description: Language of the form. Never used as the buyer's country. }
+        origin_path: { type: string, maxLength: 120, description: 'Page of the website that led to the form, without language prefix or query', examples: [/partners] }
+        description: { type: string, minLength: 20, maxLength: 4000 }
+        budget_text: { type: string, maxLength: 60, description: The visitor's own words. Needs currency. Never an agreed fee. }
+        currency: { type: string, enum: [IDR, USD, SGD, MYR, AUD, EUR] }
+        timeline: { type: string, maxLength: 160 }
+    SendAttempt:
+      type: object
+      properties:
+        reservation_id: { type: string, format: uuid }
+        state: { type: string, enum: [reserved, accepted, failed, uncertain], description: Only `reserved` allows sending. }
+        draft_id: { type: string, format: uuid }
+        revision: { type: integer }
+        provider_message_id: { type: string }
+        recipients: { type: array, items: { type: string } }
+        activity_id: { type: [string, 'null'], format: uuid }
+        reserved_at: { type: string, format: date-time }
+        finalized_at: { type: [string, 'null'], format: date-time }
     Recipient:
       type: object
       properties:
@@ -207,6 +268,40 @@ components:
         created: { type: boolean }
 
 paths:
+  /capabilities:
+    get:
+      summary: Optional features this CRM supports
+      description: Use a feature only when its value here is `true`. An older CRM answers 404. Reading it switches nothing on.
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200':
+          description: Features
+          content:
+            application/json:
+              schema: { type: object, properties: { data: { type: object, properties: { draft_send_phases: { type: boolean } } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /intake/website:
+    post:
+      summary: Receive one enquiry from the website's server
+      description: >
+        Stores the enquiry and its lead together and returns an opaque receipt. The CRM sets the source, channel and owner.
+        `Idempotency-Key` must be `website:<submission_id>`. Unknown fields are refused.
+      security: [{ websiteToken: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WebsiteEnquiry' } } }
+      responses:
+        '201': { description: 'Stored: {"data":{"id":"<receipt>"},"created":true}' }
+        '200': { description: 'The same submission again: the same receipt, created false' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { description: This submission_id was received with different content. Nothing changed. }
+        '413': { $ref: '#/components/responses/Error' }
+        '422': { description: 'Invalid. details maps each field to a short reason, never to its content.' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { description: The intake token is not set on the CRM }
+
   /contacts/search:
     get:
       summary: Resolve identity
@@ -286,6 +381,22 @@ paths:
       responses:
         '200': { description: Metrics, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
 
+  /reports/funnel:
+    get:
+      summary: Opportunities approached, and what happened to them
+      description: >
+        Cohort: opportunities first approached (or, under `inbound`, first heard from) between
+        `from` and `to`. Outcomes are counted up to `cutoff`. A lead and its deal are one opportunity.
+      parameters:
+        - $ref: '#/components/parameters/Actor'
+        - { name: group_by, in: query, schema: { type: string, enum: [acquisition_channel, buyer_type, market_country, service, owner, profile], default: acquisition_channel } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: cutoff, in: query, description: Defaults to now, schema: { type: string, format: date-time } }
+      responses:
+        '200': { description: Funnel, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
   /leads:
     post:
       summary: Capture lead (deduplicated)
@@ -308,6 +419,15 @@ paths:
         '200': { description: Leads, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
 
   /leads/{id}:
+    get:
+      summary: Read one exact lead
+      description: >
+        Any age. Includes evidence, company, contact, website enquiry, `suppression` and the deal it became.
+        The id of a merged lead returns the lead it was merged into, with `resolved_from`.
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: Lead, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
     patch:
       summary: Update qualification
       parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
@@ -330,17 +450,21 @@ paths:
 
   /leads/{id}/convert:
     post:
-      summary: Convert lead to deal
-      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      summary: Convert lead to deal (signed-in people only)
+      description: The service token gets 403. Agents recommend a conversion; a person makes it. A repeat returns the same deal.
+      security: [{ userToken: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/IdempotencyKey' }]
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              allOf: [{ $ref: '#/components/schemas/Classification' }]
               required: [expected_version]
               properties:
                 expected_version: { type: integer }
+                value_status: { $ref: '#/components/schemas/ValueStatus' }
                 title: { type: string }
                 stage: { $ref: '#/components/schemas/DealStage' }
                 owner: { $ref: '#/components/schemas/TeamMember' }
@@ -362,9 +486,14 @@ paths:
           application/json:
             schema:
               type: object
+              allOf: [{ $ref: '#/components/schemas/Classification' }]
               required: [expected_version]
               properties:
                 expected_version: { type: integer }
+                value_status: { $ref: '#/components/schemas/ValueStatus' }
+                loss_category: { $ref: '#/components/schemas/LossCategory' }
+                scope_confirmed_activity_id: { type: [string, 'null'], format: uuid, description: An inbound message or meeting on this deal in which the buyer confirmed the scope }
+                repeat_of_deal_id: { type: [string, 'null'], format: uuid }
                 stage: { $ref: '#/components/schemas/DealStage' }
                 owner: { $ref: '#/components/schemas/TeamMember' }
                 next_action: { type: [string, 'null'] }
@@ -372,8 +501,8 @@ paths:
                 waiting_reason: { type: [string, 'null'] }
                 forecast_status: { type: string, enum: [active, monitor, disqualified, do_not_contact] }
                 closed_reason: { type: string }
-                value: { type: number }
-                currency: { $ref: '#/components/schemas/Currency' }
+                value: { type: [number, 'null'] }
+                currency: { oneOf: [{ $ref: '#/components/schemas/Currency' }, { type: 'null' }] }
                 title: { type: string }
                 company_id: { type: string, format: uuid }
                 source: { type: string }
@@ -387,6 +516,7 @@ paths:
   /deals/{id}/context:
     get:
       summary: Inspect opportunity
+      description: Daniel gets won deals only, with the delivery handoff and without commercial records.
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/Actor'
@@ -443,6 +573,7 @@ paths:
                 lead_id: { type: string, format: uuid }
                 contact_id: { type: string, format: uuid }
                 kind: { type: string, enum: [email, whatsapp, meeting, call, note, document, assignment, approval, status_change, other] }
+                channel: { type: string, enum: [email, whatsapp, linkedin, marketplace, phone, meeting, other], description: Optional. Set it when kind is other, for example LinkedIn or a marketplace. Otherwise it follows from kind. }
                 direction: { type: string, enum: [inbound, outbound, internal] }
                 visibility: { type: string, enum: [internal, draft, delivered] }
                 buyer_signal:
@@ -568,7 +699,10 @@ paths:
 
   /drafts/{id}/sent:
     post:
-      summary: Confirm the admin sent the approved revision
+      summary: Confirm a manual send, or reserve and finalize an automated email
+      description: >
+        Without `phase`: a person sent the approved revision by hand. With `phase: reserve`: every check runs and the send is held;
+        nothing is recorded as sent. With `phase: finalize`: records what the mail server answered. See docs/api-v1.md.
       parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Initiator' }, { $ref: '#/components/parameters/IdempotencyKey' }]
       requestBody:
         required: true
@@ -579,11 +713,20 @@ paths:
               required: [revision]
               properties:
                 revision: { type: integer }
-                sent_at: { type: string, format: date-time }
-                provider_account: { type: string }
-                provider_message_id: { type: string }
+                phase: { type: string, enum: [reserve, finalize] }
+                sent_at: { type: string, format: date-time, description: Without phase }
+                provider_account: { type: string, description: Sender address. Required to reserve. }
+                provider_message_id: { type: string, description: Required with phase. A new value for each attempt. }
+                reservation_id: { type: string, format: uuid, description: Required to finalize }
+                outcome: { type: string, enum: [accepted, failed, uncertain], description: Required to finalize }
+                occurred_at: { type: string, format: date-time, description: Required to finalize }
+                detail: { type: string }
       responses:
-        '200': { description: Draft marked sent, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '200':
+          description: The draft (without phase) or the attempt (with phase)
+          content: { application/json: { schema: { type: object, properties: { data: { oneOf: [{ $ref: '#/components/schemas/SendAttempt' }, { type: object }] } } } } }
+        '409': { description: 'Another attempt is open, or this one already ended differently' }
+        '422': { description: 'Refused: not approved, older revision, opted out, or the attempt does not match' }
         default: { $ref: '#/components/responses/Error' }
 
   /proposals:
@@ -800,6 +943,15 @@ paths:
       parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }]
       responses:
         '200': { description: Cancelled run, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/ToolRun' } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /prospecting/profiles:
+    get:
+      summary: Searches the CRM schedules (read only)
+      description: For Nadia and Raka, limited to profiles they own or are accountable for. Queues nothing.
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: 'Profiles with scheduler, queued_runs, running_runs, last_run and services_to_review', content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
         default: { $ref: '#/components/responses/Error' }
 
   /prospecting/assignments:

@@ -1,15 +1,30 @@
 import type { NextRequest } from 'next/server'
 import { authenticate, audit, db, dbError, pick, readJson, requireInt, route, ApiError } from '@/lib/api-v1'
+import { CLASSIFICATION_FIELDS } from '@/lib/commercial'
+import { readLead } from '@/lib/lead-view'
 
 const EDITABLE = [
   'title', 'company_id', 'contact_id', 'owner', 'project', 'geography', 'buyer_role', 'vendor_intent',
   'technical_fit', 'procurement_route', 'eligibility', 'deadline_at', 'unknowns', 'decision', 'decision_reason',
   'company_size', 'decision_maker_name', 'buying_signals', 'inferred_needs', 'relevant_service',
   'qualification_score', 'score_reasoning', 'recommended_action',
+  ...CLASSIFICATION_FIELDS,
 ] as const
 
 const STATUS_FOR_DECISION: Record<string, string> = {
   pursue: 'qualified', research: 'qualifying', monitor: 'monitor', skip: 'skipped',
+}
+
+/**
+ * One exact lead with its evidence, contact, company, suppression and conversion. The id of a
+ * lead merged away returns the lead it was merged into, with `resolved_from`.
+ */
+export async function GET(req: NextRequest, ctx: RouteContext<'/api/v1/leads/[id]'>) {
+  const { id } = await ctx.params
+  return route('leads.get', async () => {
+    await authenticate(req)
+    return { body: { data: await readLead(id) } }
+  })(req)
 }
 
 /** Update qualification. Requires expected_version (optimistic concurrency). */
@@ -25,6 +40,15 @@ export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/v1/leads/[
     if (typeof patch.decision === 'string') {
       if (!body.decision_reason) throw new ApiError(422, 'decision_reason is required with decision')
       patch.status = STATUS_FOR_DECISION[patch.decision] ?? 'new'
+    }
+
+    // The brief is merged key by key, like deals. The version check below makes this safe.
+    if (patch.commercial_brief !== undefined) {
+      const brief = patch.commercial_brief
+      if (!brief || typeof brief !== 'object' || Array.isArray(brief)) throw new ApiError(422, 'commercial_brief must be an object')
+      const { data: cur, error: readErr } = await db().from('leads').select('commercial_brief').eq('id', id).maybeSingle()
+      if (readErr) throw dbError(readErr)
+      patch.commercial_brief = Object.fromEntries(Object.entries({ ...cur?.commercial_brief, ...brief }).filter(([, v]) => v !== null))
     }
 
     const { data, error } = await db().from('leads').update(patch).eq('id', id).eq('version', expected).select().maybeSingle()

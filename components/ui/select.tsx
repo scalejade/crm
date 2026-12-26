@@ -38,8 +38,9 @@ const fromRadix = (v: string) => (v === EMPTY ? '' : v)
 export function Select({
   value, onValueChange, options, placeholder, size = 'md', className, contentClassName, disabled, ...aria
 }: SelectProps) {
+  // Without an option for "", an empty value shows the placeholder.
   return (
-    <SelectPrimitive.Root value={toRadix(value)} onValueChange={v => onValueChange(fromRadix(v))} disabled={disabled}>
+    <SelectPrimitive.Root value={value === '' && !options.some(o => o.value === '') ? '' : toRadix(value)} onValueChange={v => onValueChange(fromRadix(v))} disabled={disabled}>
       <SelectPrimitive.Trigger
         aria-label={aria['aria-label']}
         className={cn(

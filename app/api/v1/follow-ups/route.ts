@@ -1,4 +1,5 @@
-import { authenticate, audit, db, dbError, pick, readJson, requireFields, route, ApiError } from '@/lib/api-v1'
+import { authenticate, audit, db, dbError, pick, readJson, requireDeliveryDeal, requireFields, route, ApiError } from '@/lib/api-v1'
+import { isDelivery } from '@/lib/agent-scope'
 
 const FIELDS = ['deal_id', 'lead_id', 'contact_id', 'action', 'kind', 'owner', 'due_at', 'time_zone', 'draft_id'] as const
 
@@ -10,6 +11,10 @@ export const POST = route('follow_ups.create', async (req) => {
   requireFields(body, 'action', 'owner', 'due_at')
   if (!body.deal_id && !body.lead_id && !body.contact_id) throw new ApiError(422, 'Link to deal_id, lead_id or contact_id')
 
+  await requireDeliveryDeal(caller, body.deal_id)
+  if (isDelivery(caller) && (body.kind !== 'internal' || body.draft_id || !['daniel', 'admin'].includes(body.owner as string))) {
+    throw new ApiError(403, 'daniel creates internal follow-ups for himself or the admin')
+  }
   if (body.contact_id && body.kind === 'outreach') {
     const { data: c } = await db().from('contacts').select('do_not_contact').eq('id', body.contact_id as string).maybeSingle()
     if (c?.do_not_contact) throw new ApiError(422, 'Contact has opted out; outreach is blocked')
@@ -25,7 +30,7 @@ export const POST = route('follow_ups.create', async (req) => {
 
 /** Open follow-ups, optionally due before a time (e.g. "who needs a reply today?"). */
 export const GET = route('follow_ups.list', async (req) => {
-  await authenticate(req)
+  const caller = await authenticate(req)
   const url = new URL(req.url)
   let q = db().from('follow_ups')
     .select('*, deals(id, title, stage, owner), contacts(id, full_name, email, time_zone)')
@@ -34,7 +39,8 @@ export const GET = route('follow_ups.list', async (req) => {
   const before = url.searchParams.get('due_before')
   if (before) q = q.lte('due_at', before)
   const owner = url.searchParams.get('owner')
-  if (owner) q = q.eq('owner', owner)
+  if (isDelivery(caller)) q = q.eq('owner', 'daniel')
+  else if (owner) q = q.eq('owner', owner)
   const { data, error } = await q
   if (error) throw dbError(error)
   return { body: { data } }

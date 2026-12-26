@@ -1,8 +1,14 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { Suspense, useCallback, useState } from 'react'
 import Link from 'next/link'
-import { supabase } from '@/lib/supabase'
+import { useSearchParams } from 'next/navigation'
+import { crmDb as db, useLoad, type Row } from '@/lib/crm-db'
+import { BUYER_TYPES, SERVICES, countryName, labelOf } from '@/lib/commercial'
+import { useIsAdmin } from '@/lib/role-context'
+import { BriefEditor, BriefSummary, ClassificationFields, classificationOf, classificationValues } from '@/components/crm/classification'
+import { costSpec, timeSpec } from '@/components/crm/deal-money'
+import { FormDialog, Spinner, type FormSpec } from '@/components/crm/ui'
 import { callV1 } from '@/lib/v1-client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -13,9 +19,6 @@ import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { Loader2, Plus, ExternalLink, Search } from 'lucide-react'
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-type Row = Record<string, any>
-const db = () => supabase.schema('crm' as never) as any
 const FIELD = 'h-9 rounded-lg border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-indigo-500'
 const SOURCE_TYPES = ['manual', 'event', 'forwarded_brief', 'import', 'inbound', 'marketplace', 'procurement', 'community', 'referral', 'discovery', 'other']
 const EVIDENCE = ['vendor_request', 'buyer_brief', 'tender_notice', 'conversation', 'event_note', 'job_post', 'news', 'directory', 'other']
@@ -31,6 +34,7 @@ function AddLead({ onDone }: { onDone: () => void }) {
     title: '', source_type: 'event', source_name: '', source_url: '', source_external_id: '', source_excerpt: '',
     project: '', geography: '', buyer_role: '', deadline_at: '', evidence_kind: 'event_note', evidence_strength: 'medium',
   })
+  const [c, setC] = useState(() => classificationOf())
   const [busy, setBusy] = useState(false)
   const set = (k: keyof typeof f, v: string) => setF(p => ({ ...p, [k]: v }))
   const save = async () => {
@@ -45,6 +49,8 @@ function AddLead({ onDone }: { onDone: () => void }) {
         evidence: f.source_excerpt || f.source_url
           ? [{ kind: f.evidence_kind, strength: f.evidence_strength, url: f.source_url || undefined, excerpt: f.source_excerpt || undefined }]
           : [],
+        // Unknown fields are left out, so the source can still set how we found the lead.
+        ...Object.fromEntries(Object.entries(classificationValues(c)).filter(([, v]) => v !== null)),
       })
       toast.success(res.created ? 'Lead captured' : 'Already captured — evidence added to the existing lead')
       onDone()
@@ -73,6 +79,13 @@ function AddLead({ onDone }: { onDone: () => void }) {
         <input className={FIELD} value={f.buyer_role} onChange={e => set('buyer_role', e.target.value)} placeholder="Buyer role" />
         <input type="datetime-local" className={FIELD} value={f.deadline_at} onChange={e => set('deadline_at', e.target.value)} title="Deadline" />
       </div>
+      <details>
+        <summary className="text-xs text-indigo-400 cursor-pointer py-1">Classification and commercial evidence (optional)</summary>
+        <div className="space-y-4 pt-2">
+          <ClassificationFields value={c} onChange={setC} />
+          <BriefEditor value={c} onChange={setC} />
+        </div>
+      </details>
       <Button size="sm" onClick={save} disabled={busy}>{busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Capture lead</Button>
     </div>
   )
@@ -94,11 +107,72 @@ function Field({ label, value }: { label: string; value?: React.ReactNode }) {
   )
 }
 
+/** Classification and prompts, filled in as the lead is qualified. */
+function LeadBrief({ lead, onDone }: { lead: Row; onDone: () => void }) {
+  const [editing, setEditing] = useState(false)
+  const [c, setC] = useState(() => classificationOf(lead))
+  const [busy, setBusy] = useState(false)
+  const save = async () => {
+    setBusy(true)
+    const values = classificationValues(c)
+    // The API merges the brief key by key: null clears an answer that was emptied here.
+    const cleared = Object.fromEntries(Object.keys(lead.commercial_brief ?? {}).map(k => [k, null]))
+    try {
+      await callV1(`/leads/${lead.id}`, { expected_version: lead.version, ...values, commercial_brief: { ...cleared, ...values.commercial_brief } }, 'PATCH')
+      toast.success('Saved'); onDone()
+    } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
+  }
+  return (
+    <section>
+      <div className="flex items-center justify-between mb-2">
+        <h3 className="text-sm font-semibold text-zinc-200">Commercial brief</h3>
+        {lead.status !== 'converted' && !editing && <button className="text-xs text-indigo-400 hover:underline" onClick={() => setEditing(true)}>Edit</button>}
+      </div>
+      {editing ? (
+        <div className="space-y-4">
+          <ClassificationFields value={c} onChange={setC} />
+          <BriefEditor value={c} onChange={setC} />
+          <div className="flex gap-2">
+            <Button size="sm" onClick={save} disabled={busy}>{busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Save brief</Button>
+            <Button size="sm" variant="ghost" onClick={() => { setC(classificationOf(lead)); setEditing(false) }}>Cancel</Button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <p className="text-xs text-zinc-400">
+            {labelOf(BUYER_TYPES, lead.buyer_type, 'Unknown buyer type')} · {countryName(lead.market_country)} · {labelOf(SERVICES, lead.service, 'Unknown service')}
+          </p>
+          <BriefSummary row={lead} />
+        </div>
+      )}
+    </section>
+  )
+}
+
+/** Admins can record hours and spending on a lead before it becomes a deal. */
+function LeadEffort({ lead }: { lead: Row }) {
+  const [form, setForm] = useState<FormSpec | null>(null)
+  const openTime = async () => {
+    const { data, error } = await db().from('founders').select('id, name').eq('active', true).order('name')
+    if (error) { toast.error(error.message); return }
+    setForm(timeSpec({ lead_id: lead.id }, data, 'sales'))
+  }
+  return (
+    <div className="flex gap-2">
+      <Button size="sm" variant="ghost" onClick={openTime}>Log sales hours</Button>
+      <Button size="sm" variant="ghost" onClick={() => setForm(costSpec({ lead_id: lead.id }, '', 'acquisition'))}>Add cost</Button>
+      <FormDialog spec={form} onClose={() => setForm(null)} onDone={() => {}} />
+    </div>
+  )
+}
+
 /** Lead details: source, qualification, evidence, decision and conversion. */
 function LeadDetails({ lead, onDone }: { lead: Row; onDone: () => void }) {
   const [decision, setDecision] = useState('')
   const [reason, setReason] = useState('')
+  const [next, setNext] = useState({ action: '', at: '' })
   const [busy, setBusy] = useState(false)
+  const isAdmin = useIsAdmin()
   const qualify = async () => {
     if (!decision || !reason.trim()) { toast.error('Pick a decision and give a reason'); return }
     setBusy(true)
@@ -110,7 +184,10 @@ function LeadDetails({ lead, onDone }: { lead: Row; onDone: () => void }) {
   const convert = async () => {
     setBusy(true)
     try {
-      await callV1(`/leads/${lead.id}/convert`, { expected_version: lead.version })
+      await callV1(`/leads/${lead.id}/convert`, {
+        expected_version: lead.version, next_action: next.action.trim() || undefined,
+        next_review_at: next.at ? new Date(next.at).toISOString() : undefined,
+      })
       toast.success('Deal created'); onDone()
     } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
   }
@@ -141,6 +218,21 @@ function LeadDetails({ lead, onDone }: { lead: Row; onDone: () => void }) {
         )}
       </section>
 
+      {(lead.website_enquiries ?? []).map((e: Row) => (
+        <section key={e.id}>
+          <h3 className="text-sm font-semibold text-zinc-200 mb-2">Website enquiry</h3>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Asked about" value={e.intent === 'partner' ? 'Engineering partnership' : 'A project'} />
+            <Field label="Service" value={e.service && labelOf(SERVICES, e.service)} />
+            <Field label="Organization, as typed" value={e.organization} />
+            <Field label="Budget, as typed" value={e.budget_text && `${e.currency} ${e.budget_text}`} />
+            <Field label="Timeline" value={e.timeline} />
+            <Field label="Page and language" value={`${e.origin_path ?? '—'} · ${e.locale === 'id' ? 'Indonesian' : 'English'}`} />
+          </div>
+          {e.operator_check === 'suppressed' && <p className="mt-2 text-xs text-amber-400">This person opted out earlier. No outreach was started.</p>}
+        </section>
+      ))}
+
       <section>
         <h3 className="text-sm font-semibold text-zinc-200 mb-2">Qualification</h3>
         <div className="grid grid-cols-2 gap-3">
@@ -156,6 +248,8 @@ function LeadDetails({ lead, onDone }: { lead: Row; onDone: () => void }) {
           <Field label="Unknowns" value={lead.unknowns?.length ? lead.unknowns.join(', ') : null} />
         </div>
       </section>
+
+      <LeadBrief lead={lead} onDone={onDone} />
 
       <section>
         <h3 className="text-sm font-semibold text-zinc-200 mb-2">Evidence ({lead.lead_evidence?.length ?? 0})</h3>
@@ -189,40 +283,46 @@ function LeadDetails({ lead, onDone }: { lead: Row; onDone: () => void }) {
           </div>
         )}
         {lead.status === 'qualified' && (
-          <Button size="sm" onClick={convert} disabled={busy}>
-            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Convert to deal
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <input className={cn(FIELD, 'flex-1 min-w-48')} aria-label="Next action" value={next.action} onChange={e => setNext(n => ({ ...n, action: e.target.value }))} placeholder="Next action on the deal" />
+            <input type="datetime-local" className={FIELD} aria-label="Review on" title="Review on" value={next.at} onChange={e => setNext(n => ({ ...n, at: e.target.value }))} />
+            <Button size="sm" onClick={convert} disabled={busy}>
+              {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Convert to deal
+            </Button>
+          </div>
         )}
+        {isAdmin && <LeadEffort lead={lead} />}
       </section>
     </div>
   )
 }
 
-export default function LeadsPage() {
-  const [leads, setLeads] = useState<Row[]>([])
-  const [loading, setLoading] = useState(true)
+function LeadsView() {
+  const params = useSearchParams()
   const [adding, setAdding] = useState(false)
   const [status, setStatus] = useState('')
   const [query, setQuery] = useState('')
-  const [openId, setOpenId] = useState<string | null>(null)
+  const linked = params.get('id')
+  const [openId, setOpenId] = useState<string | null>(linked)
 
-  const load = useCallback(async () => {
-    let q = db().from('leads').select('*, companies(name), lead_evidence(*)').order('captured_at', { ascending: false }).limit(300)
+  const { data, error, reload: load } = useLoad(useCallback(async () => {
+    const select = '*, companies(name), lead_evidence(*), website_enquiries(*)'
+    let q = db().from('leads').select(select).order('captured_at', { ascending: false }).limit(300)
     if (status) q = q.eq('status', status)
-    const { data, error } = await q
-    if (error) toast.error(error.message)
-    setLeads(data ?? [])
-    setLoading(false)
-  }, [status])
-
-  useEffect(() => { load() }, [load])
+    // A linked lead may be older than the newest 300 or have another status.
+    const [list, one] = await Promise.all([q, linked ? db().from('leads').select(select).eq('id', linked) : { data: [], error: null }])
+    if (list.error ?? one.error) throw new Error((list.error ?? one.error).message)
+    return { list: list.data as Row[], linked: (one.data?.[0] ?? null) as Row | null }
+  }, [status, linked]))
+  const leads = data?.list ?? []
+  const loading = !data && !error
 
   const needle = query.trim().toLowerCase()
   const visible = needle
     ? leads.filter(l => [l.title, l.companies?.name, l.source_name, l.owner, l.project, l.geography]
         .some(v => v?.toLowerCase().includes(needle)))
     : leads
-  const open = leads.find(l => l.id === openId) ?? null
+  const open = leads.find(l => l.id === openId) ?? (data?.linked?.id === openId ? data?.linked : null) ?? null
 
   return (
     <div className="p-6 max-w-6xl mx-auto space-y-4">
@@ -246,9 +346,8 @@ export default function LeadsPage() {
 
       {adding && <AddLead onDone={() => { setAdding(false); load() }} />}
 
-      {loading ? (
-        <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin text-indigo-400" /></div>
-      ) : (
+      {error && <p className="text-sm text-red-400">Leads could not be loaded: {error}</p>}
+      {loading ? <Spinner /> : (
         <div className="border border-zinc-800 rounded-xl overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-zinc-900 text-xs text-zinc-400">
@@ -294,4 +393,8 @@ export default function LeadsPage() {
       </Dialog>
     </div>
   )
+}
+
+export default function LeadsPage() {
+  return <Suspense fallback={<Spinner />}><LeadsView /></Suspense>
 }

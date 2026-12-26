@@ -1,0 +1,9 @@
+{
+  "name": "crm-tests",
+  "private": true,
+  "description": "Isolated checks for the CRM. Kept apart so the app's lockfiles do not change.",
+  "type": "module",
+  "dependencies": {
+    "@electric-sql/pglite": "0.6.4"
+  }
+}

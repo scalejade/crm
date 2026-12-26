@@ -1,8 +1,10 @@
 import type { NextRequest } from 'next/server'
 import { authenticate, db, dbError, pick, readJson, requireInt, route, ApiError } from '@/lib/api-v1'
+import { CLASSIFICATION_FIELDS } from '@/lib/commercial'
 
 const FIELDS = ['stage', 'owner', 'next_action', 'next_review_at', 'waiting_reason', 'forecast_status',
-  'closed_reason', 'value', 'currency', 'title', 'company_id', 'source'] as const
+  'closed_reason', 'value', 'currency', 'title', 'company_id', 'source',
+  'value_status', 'loss_category', 'scope_confirmed_activity_id', 'repeat_of_deal_id', ...CLASSIFICATION_FIELDS] as const
 
 /**
  * Change stage, owner or next action. Requires expected_version. Set

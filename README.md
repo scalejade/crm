@@ -20,6 +20,25 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## CRM guides
+
+- [Operator guide](docs/operator-guide.md): the first pilot, daily sales work, and recording money and hours
+- [Rollout](docs/rollout-2027.md): backup, database upgrade, deployment and going back
+- [Agent API](docs/api-v1.md)
+
+A new database runs `supabase/setup.sql`. An existing one runs the files in `supabase/upgrades/` in number order.
+
+## Tests
+
+```bash
+npm test
+```
+
+The tests use an in-memory Postgres that is installed in `tests/`. They never connect to Supabase.
+
+`tests/contract-check.mjs` compares a running CRM with the published examples in `docs/contract-fixtures.json`. It creates records, so it
+accepts only a local address. Use an empty, disposable database.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

@@ -7,12 +7,15 @@
 //                     X-Task-Ref: <agent-service task id>       (optional)
 //   * Lark gateway:   Authorization: Bearer <CRM_LARK_GATEWAY_TOKEN>  (approval decisions only)
 //   * Human in CRM:   Authorization: Bearer <Supabase access token>
+//   * Website server: Authorization: Bearer <CRM_WEBSITE_INTAKE_TOKEN>, accepted only by
+//                     POST /intake/website/ and never by authenticate() below
 //
 // The service-role Supabase client is used for all v1 writes; permissions are
 // enforced here and by database triggers (approvals, suppression, versions).
 import { createClient } from '@supabase/supabase-js'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { adminUserId } from '@/lib/admin'
+import { agentMayCall, isDelivery, larkMayCall } from '@/lib/agent-scope'
 
 export type Caller =
   | { kind: 'service'; actor: string; initiator: string | null; taskRef: string | null; userId: string }
@@ -40,7 +43,7 @@ export function db() {
   return cached
 }
 
-function safeEqual(a: string, b: string) {
+export function safeEqual(a: string, b: string) {
   const ha = createHash('sha256').update(a).digest()
   const hb = createHash('sha256').update(b).digest()
   return timingSafeEqual(ha, hb)
@@ -64,6 +67,7 @@ export async function authenticate(req: Request): Promise<Caller> {
     if (!member || member.kind !== 'agent' || !member.active) {
       throw new ApiError(403, `X-Actor "${actor}" is not an active agent`)
     }
+    if (!agentMayCall(actor, req.method, req.url)) throw new ApiError(403, `${actor} has no access to this; ask the admin`)
     const initiator = req.headers.get('x-initiator')?.trim().toLowerCase() || null
     const taskRef = req.headers.get('x-task-ref')?.trim().slice(0, 200) || null
     return { kind: 'service', actor, initiator, taskRef, userId: ownerId }
@@ -71,6 +75,7 @@ export async function authenticate(req: Request): Promise<Caller> {
 
   const larkToken = process.env.CRM_LARK_GATEWAY_TOKEN
   if (larkToken && safeEqual(token, larkToken)) {
+    if (!larkMayCall(req.method, req.url)) throw new ApiError(403, 'The Lark gateway can only decide approvals')
     return { kind: 'lark', actor: 'lark-gateway', initiator: null, taskRef: null, userId: ownerId }
   }
 
@@ -121,7 +126,8 @@ export function pick(body: Record<string, unknown>, keys: readonly string[]) {
 /** Map a PostgREST / Postgres error to an HTTP error. */
 export function dbError(error: { code?: string; message: string; details?: string | null; hint?: string | null }): ApiError {
   const status: Record<string, number> = {
-    '40001': 409, // serialization_failure — version / revision conflict
+    'PT409': 409, // version / revision conflict
+    '40001': 409, // serialization_failure
     '23505': 409, // unique_violation
     '23514': 422, // check_violation
     '23502': 422, // not_null_violation
@@ -143,12 +149,30 @@ export async function audit(caller: Pick<Caller, 'actor' | 'initiator' | 'taskRe
   if (error) console.error('audit_log insert failed', error)
 }
 
+/**
+ * Daniel works on won deals only: the delivery handoff must exist and the deal must still be won.
+ * Does nothing for other callers.
+ */
+export async function requireDeliveryDeal(caller: Caller, dealId: unknown) {
+  if (!isDelivery(caller)) return
+  const { data } = typeof dealId === 'string' && dealId
+    ? await db().from('deals').select('stage, delivery_handoffs(id)').eq('id', dealId).maybeSingle() : { data: null }
+  const handoff = data?.delivery_handoffs as unknown
+  if (data?.stage !== 'Won' || !(Array.isArray(handoff) ? handoff.length : handoff)) {
+    throw new ApiError(403, 'daniel can only work on won deals with a delivery handoff')
+  }
+}
+
 type Handler = (req: Request) => Promise<Response>
 
-/** Wrap a route handler: error mapping + optional Idempotency-Key replay for writes. */
-export function route(name: string, fn: (req: Request) => Promise<{ status?: number; body: unknown }>): Handler {
+/**
+ * Wrap a route handler: error mapping + optional Idempotency-Key replay for writes.
+ * `replay: false` is for operations that deduplicate on their own ids and must run every time:
+ * a stored answer would hide an opt-out that arrived since.
+ */
+export function route(name: string, fn: (req: Request) => Promise<{ status?: number; body: unknown }>, { replay = true } = {}): Handler {
   return async (req: Request) => {
-    const idemKey = req.headers.get('idempotency-key')?.trim()
+    const idemKey = replay ? req.headers.get('idempotency-key')?.trim() : undefined
     let claimed = false
     try {
       if (idemKey && req.method !== 'GET') {

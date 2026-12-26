@@ -14,6 +14,7 @@ import {
 import { formatDistanceToNow } from 'date-fns'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { PartnerSection } from '@/components/crm/partners'
 import { ContactForm } from '@/components/contacts/contact-form'
 
 export default function CompanyDetailPage() {
@@ -127,6 +128,8 @@ export default function CompanyDetailPage() {
           </p>
         )}
       </div>
+
+      <PartnerSection key={company.id} companyId={company.id} name={company.name} />
 
       {/* People section */}
       <div>

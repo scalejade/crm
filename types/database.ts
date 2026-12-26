@@ -7,6 +7,8 @@ export type DealStage =
 export type TeamMemberKey = 'bisma' | 'nadia' | 'raka' | 'maya' | 'adrian' | 'clara'
 export type ForecastStatus = 'active' | 'monitor' | 'disqualified' | 'do_not_contact'
 
+export type ValueStatus = 'unknown' | 'internal_estimate' | 'quoted' | 'agreed'
+
 export interface Database {
   crm: {
     Tables: {
@@ -289,7 +291,7 @@ export interface Database {
         Row: {
           id: string
           title: string
-          value: number
+          value: number | null
           stage: DealStage
           notes: string | null
           contact_id: string | null
@@ -298,7 +300,7 @@ export interface Database {
           company_id: string | null
           lead_id: string | null
           owner: string | null
-          currency: string
+          currency: string | null
           source: string | null
           next_action: string | null
           next_review_at: string | null
@@ -308,11 +310,24 @@ export interface Database {
           stage_changed_at: string
           version: number
           updated_at: string
+          value_status: ValueStatus
+          value_review: boolean
+          buyer_type: string | null
+          market_country: string | null
+          market_time_zone: string | null
+          service: string | null
+          secondary_capabilities: string[]
+          engagement_type: string | null
+          acquisition_channel: string | null
+          commercial_brief: Record<string, string>
+          loss_category: string | null
+          scope_confirmed_activity_id: string | null
+          repeat_of_deal_id: string | null
         }
         Insert: {
           id?: string
           title: string
-          value?: number
+          value?: number | null
           stage?: DealStage
           notes?: string | null
           contact_id?: string | null
@@ -320,14 +335,27 @@ export interface Database {
           created_at?: string
           company_id?: string | null
           owner?: string | null
-          currency?: string
+          currency?: string | null
           next_action?: string | null
           next_review_at?: string | null
+          source?: string | null
+          value_status?: ValueStatus
+          buyer_type?: string | null
+          market_country?: string | null
+          market_time_zone?: string | null
+          service?: string | null
+          secondary_capabilities?: string[]
+          engagement_type?: string | null
+          acquisition_channel?: string | null
+          commercial_brief?: Record<string, string>
+          loss_category?: string | null
+          scope_confirmed_activity_id?: string | null
+          repeat_of_deal_id?: string | null
         }
         Update: {
           id?: string
           title?: string
-          value?: number
+          value?: number | null
           stage?: DealStage
           notes?: string | null
           contact_id?: string | null
@@ -335,12 +363,25 @@ export interface Database {
           created_at?: string
           company_id?: string | null
           owner?: string | null
-          currency?: string
+          currency?: string | null
           next_action?: string | null
           next_review_at?: string | null
           waiting_reason?: string | null
           forecast_status?: ForecastStatus
           closed_reason?: string | null
+          source?: string | null
+          value_status?: ValueStatus
+          buyer_type?: string | null
+          market_country?: string | null
+          market_time_zone?: string | null
+          service?: string | null
+          secondary_capabilities?: string[]
+          engagement_type?: string | null
+          acquisition_channel?: string | null
+          commercial_brief?: Record<string, string>
+          loss_category?: string | null
+          scope_confirmed_activity_id?: string | null
+          repeat_of_deal_id?: string | null
         }
         Relationships: []
       }

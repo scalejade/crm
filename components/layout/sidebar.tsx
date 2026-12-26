@@ -9,7 +9,8 @@ import { useTheme } from '@/lib/theme-context'
 import { useBranding } from '@/lib/branding-context'
 import { usePreferences } from '@/lib/preferences-context'
 import { useNavPrefs } from '@/lib/nav-prefs-context'
-import { NAV_ITEMS } from '@/lib/nav-items'
+import { useIsAdmin } from '@/lib/role-context'
+import { isActivePath, visibleNav } from '@/lib/nav-items'
 import { toast } from 'sonner'
 import { useState, useEffect } from 'react'
 
@@ -64,7 +65,7 @@ export function Sidebar() {
   const { isTabVisible } = useNavPrefs()
   const [collapsed, setCollapsed] = useState(false)
 
-  const visibleItems = NAV_ITEMS.filter(item => item.alwaysVisible || isTabVisible(item.key))
+  const groups = visibleNav(isTabVisible, useIsAdmin())
 
   const handleSignOut = async () => {
     await signOut()
@@ -102,17 +103,23 @@ export function Sidebar() {
       </div>
 
       {/* Nav */}
-      <nav className="flex-1 px-2 py-4 space-y-0.5 overflow-y-auto">
-        {visibleItems.map(({ href, label, icon: Icon, exact }) => {
-          const active = exact ? pathname === href : pathname.startsWith(href)
+      <nav aria-label="Main" className="flex-1 px-2 py-4 space-y-0.5 overflow-y-auto">
+        {groups.map(({ group, items }, index) => (
+        <div key={group} role="group" aria-label={group} className={cn('space-y-0.5', index > 0 && (collapsed ? 'mt-2 pt-2 border-t border-zinc-800' : 'pt-3'))}>
+        {!collapsed && <p className="px-3 pb-1 text-[11px] font-medium text-zinc-500">{group}</p>}
+        {items.map(item => {
+          const { href, label, icon: Icon } = item
+          const active = isActivePath(item, pathname)
           return (
             <Link
               key={href}
               href={href}
+              aria-current={active ? 'page' : undefined}
+              aria-label={collapsed ? label : undefined}
               title={collapsed ? label : undefined}
               className={cn(
                 'flex items-center rounded-lg text-sm font-medium transition-colors',
-                collapsed ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2.5',
+                collapsed ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2',
                 active
                   ? 'bg-zinc-800 text-zinc-50'
                   : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
@@ -123,6 +130,8 @@ export function Sidebar() {
             </Link>
           )
         })}
+        </div>
+        ))}
 
         {!collapsed && <div className="my-2 border-t border-zinc-800" />}
 

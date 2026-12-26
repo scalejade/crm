@@ -1,8 +1,13 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { supabase } from '@/lib/supabase'
+import { useSearchParams } from 'next/navigation'
+import { useLoad, type Row } from '@/lib/crm-db'
+import { loadInbox } from '@/lib/inbox-data'
+import { INTERACTION_CHANNELS } from '@/lib/commercial'
+import { useIsAdmin, useMemberKey } from '@/lib/role-context'
+import { Spinner } from '@/components/crm/ui'
 import { callV1 } from '@/lib/v1-client'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -13,11 +18,6 @@ import {
   MessageCircle, PauseCircle, CalendarClock, Copy, RefreshCw,
 } from 'lucide-react'
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-type Row = Record<string, any>
-
-const db = () => supabase.schema('crm' as never) as any
-
 const TZ = 'Asia/Jakarta'
 function when(iso: string | null | undefined) {
   if (!iso) return '—'
@@ -26,15 +26,16 @@ function when(iso: string | null | undefined) {
 
 function recordLink(r: Row) {
   if (r.deal_id) return { href: `/dashboard/deals?id=${r.deal_id}`, label: r.deals?.title ?? 'Open deal' }
+  if (r.lead_id) return { href: `/dashboard/leads?id=${r.lead_id}`, label: 'Open lead' }
   if (r.contact_id) return { href: `/dashboard/contacts/profile?id=${r.contact_id}`, label: r.contacts?.full_name ?? 'Open contact' }
   return null
 }
 
-function Section({ title, icon: Icon, count, tone, children }: {
-  title: string; icon: React.ElementType; count: number; tone: string; children: React.ReactNode
+function Section({ id, title, icon: Icon, count, tone, children }: {
+  id?: string; title: string; icon: React.ElementType; count: number; tone: string; children: React.ReactNode
 }) {
   return (
-    <section className="bg-zinc-900 border border-zinc-800 rounded-xl">
+    <section id={id} className="bg-zinc-900 border border-zinc-800 rounded-xl scroll-mt-20">
       <header className="flex items-center gap-2 px-4 py-3 border-b border-zinc-800">
         <Icon className={cn('w-4 h-4', tone)} />
         <h2 className="text-sm font-semibold text-zinc-100">{title}</h2>
@@ -236,7 +237,9 @@ function ReadyToSend({ draft, onDone }: { draft: Row; onDone: () => void }) {
     <Item
       title={draft.purpose ?? 'Approved draft'}
       meta={`Revision ${draft.current_revision} · ${rev?.channel ?? ''} to ${rev?.recipients?.map((r: Row) => r.address ?? r.name).join(', ')}`}
-      why="Approved but not sent yet. The linked follow-up stays open until you confirm the send."
+      why={draft.draft_send_attempts?.some((a: Row) => a.state === 'failed' && a.revision === draft.current_revision)
+        ? 'The automatic send failed and nothing went out. Send it yourself and confirm here, or ask for a new revision.'
+        : 'Approved but not sent yet. The linked follow-up stays open until you confirm the send.'}
       link={recordLink(draft)}
     >
       <div className="flex gap-2">
@@ -244,6 +247,39 @@ function ReadyToSend({ draft, onDone }: { draft: Row; onDone: () => void }) {
         <Button size="sm" onClick={markSent} disabled={busy}>
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} I sent it
         </Button>
+      </div>
+    </Item>
+  )
+}
+
+/** An automated email nobody can vouch for. Only a person who looked in the Sent folder may settle it. */
+function SendCheck({ attempt, onDone }: { attempt: Row; onDone: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const subject = attempt.sales_drafts?.sales_draft_revisions?.find((r: Row) => r.revision === attempt.revision)?.subject
+  const settle = async (outcome: 'accepted' | 'failed') => {
+    if (!confirm(outcome === 'accepted' ? 'You found this email in the Sent folder or the buyer has it?' : 'You checked, and this email did not go out?')) return
+    setBusy(true)
+    try {
+      await callV1(`/drafts/${attempt.draft_id}/sent`, {
+        phase: 'finalize', reservation_id: attempt.id, provider_message_id: attempt.provider_message_id, revision: attempt.revision,
+        outcome, occurred_at: outcome === 'accepted' ? attempt.checked_at : new Date().toISOString(),
+      })
+      toast.success(outcome === 'accepted' ? 'Recorded as sent' : 'Recorded as not sent')
+      onDone()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Item title={subject || attempt.sales_drafts?.purpose || 'Automated email'}
+      meta={`Revision ${attempt.revision} · from ${attempt.provider_account} to ${attempt.recipients.join(', ')} · ${when(attempt.checked_at)}`}
+      why="The mail server gave no clear answer, so nothing was recorded and it will not be sent again. Look in the Sent folder of the mailbox first."
+      link={recordLink(attempt.sales_drafts ?? {})}>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={() => settle('accepted')} disabled={busy}><Send className="w-3.5 h-3.5" /> It went out</Button>
+        <Button size="sm" variant="outline" onClick={() => settle('failed')} disabled={busy}>It did not go out</Button>
       </div>
     </Item>
   )
@@ -275,116 +311,84 @@ function ReadyProposal({ proposal, onDone }: { proposal: Row; onDone: () => void
   )
 }
 
-export default function InboxPage() {
-  const [loading, setLoading] = useState(true)
-  const [data, setData] = useState<Record<string, Row[]>>({})
-  const [dupeRecords, setDupeRecords] = useState<Record<string, Row>>({})
+function InboxView() {
+  const params = useSearchParams()
+  const mine = params.get('owner') === 'me'
+  const me = useMemberKey()
+  const isAdmin = useIsAdmin()
+  const { data: all, error, reload: load } = useLoad(loadInbox)
 
-  const load = useCallback(async () => {
-    const now = new Date()
-    const in7 = new Date(now.getTime() + 7 * 86400_000).toISOString()
-    const since = new Date(now.getTime() - 30 * 86400_000).toISOString()
-    const c = db()
-    const [approvals, ready, overdue, paused, upcoming, deadlines, inbound, outbound, dupes, staleDeals, propApprovals, readyProps] = await Promise.all([
-      c.from('approvals').select('*, sales_drafts(*, deals(id, title), sales_draft_revisions(*))').eq('status', 'pending').not('draft_id', 'is', null).order('requested_at'),
-      c.from('sales_drafts').select('*, deals(id, title), sales_draft_revisions(*)').eq('status', 'approved'),
-      c.from('follow_ups').select('*, deals(id, title), contacts(id, full_name)').eq('status', 'open').lt('due_at', now.toISOString()).order('due_at'),
-      c.from('follow_ups').select('*, deals(id, title), contacts(id, full_name)').eq('status', 'paused').order('updated_at', { ascending: false }).limit(50),
-      c.from('follow_ups').select('*, deals(id, title), contacts(id, full_name)').eq('status', 'open').gte('due_at', now.toISOString()).lte('due_at', in7).order('due_at'),
-      c.from('leads').select('id, title, deadline_at, deal_id').in('status', ['new', 'qualifying', 'qualified']).gte('deadline_at', now.toISOString()).lte('deadline_at', in7).order('deadline_at'),
-      c.from('activities').select('*, deals(id, title), contacts(id, full_name)').eq('direction', 'inbound').gte('occurred_at', since).order('occurred_at', { ascending: false }).limit(200),
-      c.from('activities').select('deal_id, contact_id, occurred_at').eq('direction', 'outbound').gte('occurred_at', since).limit(1000),
-      c.from('duplicate_reviews').select('*').eq('status', 'open').limit(50),
-      c.from('deals').select('id, title, stage, owner, next_action, next_review_at, waiting_reason').not('stage', 'in', '(Won,Lost)').eq('forecast_status', 'active'),
-      c.from('approvals').select('*, proposals(*, deals(id, title))').eq('status', 'pending').not('proposal_id', 'is', null).order('requested_at'),
-      c.from('proposals').select('*, deals(id, title)').eq('status', 'approved'),
-    ])
-    const err = [approvals, ready, overdue, paused, upcoming, deadlines, inbound, outbound, dupes, staleDeals, propApprovals, readyProps].find(r => r.error)
-    if (err) toast.error(err.error.message)
+  // Links such as /dashboard/inbox#overdue arrive before the sections exist.
+  const ready = !!all
+  useEffect(() => { if (ready && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView() }, [ready])
 
-    // Unanswered: latest inbound per deal/contact with no outbound after it.
-    const lastOut = new Map<string, number>()
-    for (const o of outbound.data ?? []) {
-      const t = Date.parse(o.occurred_at)
-      for (const k of [o.deal_id && `d:${o.deal_id}`, o.contact_id && `c:${o.contact_id}`]) {
-        if (k) lastOut.set(k, Math.max(lastOut.get(k) ?? 0, t))
-      }
-    }
-    const seen = new Set<string>()
-    const unanswered = (inbound.data ?? []).filter((a: Row) => {
-      const key = a.deal_id ? `d:${a.deal_id}` : `c:${a.contact_id}`
-      if (seen.has(key)) return false
-      seen.add(key)
-      if (a.buyer_signal === 'opt_out' || a.buyer_signal === 'rejection') return false
-      return (lastOut.get(key) ?? 0) < Date.parse(a.occurred_at)
-    })
+  if (error && !all) return <p className="p-6 text-sm text-red-400">The inbox could not be loaded: {error}</p>
+  if (!all) return <Spinner />
 
-    // Deals without a next action, or whose review date has passed.
-    const needsNextStep = (staleDeals.data ?? []).filter((d: Row) =>
-      (!d.next_action && !d.waiting_reason) || (d.next_review_at && Date.parse(d.next_review_at) < now.getTime()))
-
-    // Names for records in duplicate reviews.
-    const dupeRows: Row[] = dupes.data ?? []
-    const idsFor = (entity: string) => dupeRows.filter(r => r.entity === entity).flatMap(r => [r.record_a, r.record_b])
-    const [dc, dco, dl] = await Promise.all([
-      idsFor('contact').length ? c.from('contacts').select('id, full_name, email').in('id', idsFor('contact')) : { data: [] },
-      idsFor('company').length ? c.from('companies').select('id, name').in('id', idsFor('company')) : { data: [] },
-      idsFor('lead').length ? c.from('leads').select('id, title').in('id', idsFor('lead')) : { data: [] },
-    ])
-    setDupeRecords(Object.fromEntries([...(dc.data ?? []), ...(dco.data ?? []), ...(dl.data ?? [])].map((r: Row) => [r.id, r])))
-
-    setData({
-      propApprovals: propApprovals.data ?? [], readyProps: readyProps.data ?? [],
-      approvals: approvals.data ?? [], ready: ready.data ?? [], overdue: overdue.data ?? [],
-      paused: paused.data ?? [], upcoming: upcoming.data ?? [], deadlines: deadlines.data ?? [],
-      unanswered, dupes: dupes.data ?? [], needsNextStep,
-    })
-    setLoading(false)
-  }, [])
-
-  useEffect(() => { load() }, [load])
-
-  const total = useMemo(() =>
-    (data.approvals?.length ?? 0) + (data.propApprovals?.length ?? 0) + (data.ready?.length ?? 0) + (data.readyProps?.length ?? 0) +
-    (data.overdue?.length ?? 0) + (data.unanswered?.length ?? 0),
-  [data])
-
-  if (loading) {
-    return <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin text-indigo-400" /></div>
+  // Approvals, sends and duplicates are always the admin's. Everything else follows its owner.
+  const own = (owner: string | null | undefined) => !mine || owner === me
+  const admin = <T,>(rows: T[]) => (!mine || isAdmin ? rows : [])
+  const data = {
+    approvals: admin(all.approvals), propApprovals: admin(all.propApprovals), ready: admin(all.ready), sendChecks: admin(all.sendChecks), readyProps: admin(all.readyProps),
+    dupes: admin(all.dupes), overdue: all.overdue.filter(f => own(f.owner)), paused: all.paused.filter(f => own(f.owner)),
+    upcoming: all.upcoming.filter(f => own(f.owner)), deadlines: all.deadlines.filter(l => own(l.owner)),
+    unanswered: all.unanswered.filter(a => own(a.deals?.owner)), enquiries: all.enquiries.filter(l => own(l.owner)),
+    needsNextStep: all.needsNextStep.filter(d => own(d.owner)),
   }
+  const dupeRecords = all.dupeRecords
+  const total = data.approvals.length + data.propApprovals.length + data.sendChecks.length + data.ready.length + data.readyProps.length +
+    data.overdue.length + data.unanswered.length + data.enquiries.length
 
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-4">
-      <div className="flex items-end justify-between">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-zinc-100">Founder inbox</h1>
           <p className="text-zinc-400 text-sm mt-1">
             {total === 0 ? 'Nothing needs a decision right now.' : `${total} item${total === 1 ? '' : 's'} need you today.`} Times in {TZ}.
           </p>
         </div>
-        <Button variant="ghost" size="sm" onClick={() => { setLoading(true); load() }}><RefreshCw className="w-4 h-4" /> Refresh</Button>
+        <div className="flex items-center gap-2">
+          <nav aria-label="Whose items" className="flex rounded-lg border border-zinc-700 overflow-hidden text-xs">
+            {([['Everyone', false], ['My actions', true]] as const).map(([label, v]) => (
+              <Link key={label} href={v ? '/dashboard/inbox?owner=me' : '/dashboard/inbox'} aria-current={mine === v ? 'page' : undefined}
+                className={cn('px-3 py-2', mine === v ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200')}>{label}</Link>
+            ))}
+          </nav>
+          <Button variant="ghost" size="sm" onClick={load}><RefreshCw className="w-4 h-4" /> Refresh</Button>
+        </div>
       </div>
 
-      <Section title="Decisions" icon={CheckCircle2} tone="text-indigo-400" count={data.approvals.length + data.propApprovals.length}>
+      <Section id="decisions" title="Decisions" icon={CheckCircle2} tone="text-indigo-400" count={data.approvals.length + data.propApprovals.length}>
         {data.approvals.map(a => <ApprovalCard key={a.id} approval={a} onDone={load} />)}
         {data.propApprovals.map(a => <ProposalApprovalCard key={a.id} approval={a} onDone={load} />)}
       </Section>
+
+      {data.sendChecks.length > 0 && (
+        <Section id="send-checks" title="Emails to check" icon={MessageSquareWarning} tone="text-amber-400" count={data.sendChecks.length}>
+          {data.sendChecks.map(a => <SendCheck key={a.id} attempt={a} onDone={load} />)}
+        </Section>
+      )}
 
       <Section title="Approved, not sent" icon={Send} tone="text-emerald-400" count={data.ready.length + data.readyProps.length}>
         {data.ready.map(d => <ReadyToSend key={d.id} draft={d} onDone={load} />)}
         {data.readyProps.map(p => <ReadyProposal key={p.id} proposal={p} onDone={load} />)}
       </Section>
 
-      <Section title="Unanswered buyer messages" icon={MessageCircle} tone="text-sky-400" count={data.unanswered.length}>
+      <Section id="replies" title="Unanswered buyer messages" icon={MessageCircle} tone="text-sky-400" count={data.unanswered.length + data.enquiries.length}>
         {data.unanswered.map(a => (
           <Item key={a.id} title={a.subject || (a.body ?? '').slice(0, 120) || `${a.kind} message`}
-            meta={`${a.kind} from ${a.contacts?.full_name ?? 'buyer'} · ${when(a.occurred_at)}`}
+            meta={`${a.kind === 'other' && a.channel ? INTERACTION_CHANNELS[a.channel as keyof typeof INTERACTION_CHANNELS] ?? a.channel : a.kind} from ${a.contacts?.full_name ?? 'buyer'} · ${when(a.occurred_at)}`}
             why={a.buyer_signal === 'ambiguous' ? 'Ambiguous reply: outreach is paused until someone reviews it.' : undefined}
             link={recordLink(a)} />
         ))}
+        {data.enquiries.map(l => (
+          <Item key={l.id} title={`New enquiry: ${l.title}`} meta={`${l.source_name} · owner ${l.owner ?? 'unassigned'} · ${when(l.captured_at)}`}
+            link={{ href: `/dashboard/leads?id=${l.id}`, label: 'Open lead' }} />
+        ))}
       </Section>
 
-      <Section title="Overdue actions" icon={AlarmClock} tone="text-red-400" count={data.overdue.length}>
+      <Section id="overdue" title="Overdue actions" icon={AlarmClock} tone="text-red-400" count={data.overdue.length}>
         {data.overdue.map(f => (
           <Item key={f.id} title={f.action} meta={`Owner ${f.owner} · was due ${when(f.due_at)}`}
             why={f.escalated_at ? `Escalated to Nadia ${when(f.escalated_at)}` : undefined} link={recordLink(f)} />
@@ -406,10 +410,10 @@ export default function InboxPage() {
         {data.dupes.map(d => <DuplicateCard key={d.id} review={d} records={dupeRecords} onDone={load} />)}
       </Section>
 
-      <Section title="Next 7 days" icon={CalendarClock} tone="text-violet-400" count={data.upcoming.length + data.deadlines.length}>
+      <Section id="upcoming" title="Next 7 days" icon={CalendarClock} tone="text-violet-400" count={data.upcoming.length + data.deadlines.length}>
         {data.deadlines.map(l => (
           <Item key={l.id} title={`Deadline: ${l.title}`} meta={when(l.deadline_at)}
-            link={l.deal_id ? { href: `/dashboard/deals?id=${l.deal_id}`, label: 'Open deal' } : null} />
+            link={l.deal_id ? { href: `/dashboard/deals?id=${l.deal_id}`, label: 'Open deal' } : { href: `/dashboard/leads?id=${l.id}`, label: 'Open lead' }} />
         ))}
         {data.upcoming.map(f => (
           <Item key={f.id} title={f.action} meta={`Owner ${f.owner} · due ${when(f.due_at)}`} link={recordLink(f)} />
@@ -417,4 +421,8 @@ export default function InboxPage() {
       </Section>
     </div>
   )
+}
+
+export default function InboxPage() {
+  return <Suspense fallback={<Spinner />}><InboxView /></Suspense>
 }

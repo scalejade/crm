@@ -3,7 +3,16 @@
 import { Suspense, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { supabase } from '@/lib/supabase'
+import { crmDb as db, type Row } from '@/lib/crm-db'
+import {
+  ACQUISITION_CHANNELS, BUYER_TYPES, ENGAGEMENTS, INTERACTION_CHANNELS, LOSS_CATEGORIES, OWNERS, SERVICES, VALUE_STATUSES,
+  countryName, dealValue, isPriced, labelOf, missingSteps,
+} from '@/lib/commercial'
+import { useIsAdmin } from '@/lib/role-context'
+import { DealForm, LostDialog, STAGES } from '@/components/crm/deal-form'
+import { DealMoney } from '@/components/crm/deal-money'
+import { BriefSummary } from '@/components/crm/classification'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useAuth } from '@/lib/auth-context'
 import { callV1 } from '@/lib/v1-client'
 import { cn } from '@/lib/utils'
@@ -11,17 +20,14 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { Select, type SelectOption } from '@/components/ui/select'
-import { Loader2, ArrowLeft, MessageSquarePlus, AlarmClockPlus } from 'lucide-react'
+import { Select, opts, type SelectOption } from '@/components/ui/select'
+import { Loader2, ArrowLeft, MessageSquarePlus, AlarmClockPlus, Pencil } from 'lucide-react'
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-type Row = Record<string, any>
-const db = () => supabase.schema('crm' as never) as any
 const TZ = 'Asia/Jakarta'
 const when = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleString('en-GB', { timeZone: TZ, dateStyle: 'medium', timeStyle: 'short' }) : '—'
 
-type TimelineEntry = { at: string; kind: string; tone: string; title: string; detail?: string; badge?: string }
+type TimelineEntry = { at: string; kind: string; tone: string; title: string; detail?: string; badge?: string; confirms?: string }
 
 const VISIBILITY_TONE: Record<string, string> = {
   delivered: 'border-emerald-600', draft: 'border-violet-600', internal: 'border-zinc-600',
@@ -33,13 +39,21 @@ function Basis({ basis }: { basis: string }) {
 }
 
 const FIELD = 'h-9 rounded-lg border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-indigo-500'
-const OWNERS = ['admin', 'nadia', 'raka', 'maya', 'adrian', 'clara']
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' ')
 const labelled = (values: string[]): SelectOption[] => values.map(v => ({ value: v, label: cap(v) }))
 const contactOptions = (deal: Row): SelectOption[] => [
   { value: '', label: 'No contact' },
   ...deal.deal_participants.map((p: Row) => ({ value: p.contacts.id, label: p.contacts.full_name, hint: p.role ?? p.contacts.job_title })),
 ]
+
+/** What people pick → how it is stored. LinkedIn and marketplace messages keep their channel under kind "other". */
+const INTERACTIONS: Record<string, { label: string; kind: string; channel?: string }> = {
+  email: { label: 'Email', kind: 'email' }, whatsapp: { label: 'WhatsApp', kind: 'whatsapp' },
+  linkedin: { label: 'LinkedIn', kind: 'other', channel: 'linkedin' }, marketplace: { label: 'Marketplace', kind: 'other', channel: 'marketplace' },
+  call: { label: 'Call', kind: 'call' }, meeting: { label: 'Meeting', kind: 'meeting' }, note: { label: 'Note', kind: 'note' },
+  document: { label: 'Document', kind: 'document' }, other: { label: 'Other', kind: 'other' },
+}
+const channelOf = (a: Row) => (a.kind === 'other' && a.channel ? labelOf(INTERACTION_CHANNELS, a.channel) : cap(a.kind))
 
 /** Log an interaction by hand, e.g. a WhatsApp reply. Inbound replies pause outreach on every channel. */
 function LogActivity({ deal, onDone }: { deal: Row; onDone: () => void }) {
@@ -49,10 +63,10 @@ function LogActivity({ deal, onDone }: { deal: Row; onDone: () => void }) {
   const set = (k: keyof typeof f, v: string) => setF(p => ({ ...p, [k]: v }))
   const save = async () => {
     if (!user) return
-    if (f.signal === 'opt_out' && !f.contact) { toast.error('Pick the contact who opted out'); return }
+    if (f.direction === 'inbound' && f.signal === 'opt_out' && !f.contact && !deal.contact_id) { toast.error('Pick the contact who opted out'); return }
     setBusy(true)
     const { error } = await db().from('activities').insert({
-      user_id: user.id, deal_id: deal.id, contact_id: f.contact || null, kind: f.kind, direction: f.direction,
+      user_id: user.id, deal_id: deal.id, contact_id: f.contact || null, kind: INTERACTIONS[f.kind].kind, channel: INTERACTIONS[f.kind].channel ?? null, direction: f.direction,
       visibility: f.kind === 'note' ? 'internal' : 'delivered', buyer_signal: f.direction === 'inbound' ? (f.signal || null) : null,
       subject: f.subject || null, body: f.body || null, provider: 'manual',
       occurred_at: f.at ? new Date(f.at).toISOString() : new Date().toISOString(),
@@ -66,8 +80,8 @@ function LogActivity({ deal, onDone }: { deal: Row; onDone: () => void }) {
   return (
     <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-3 space-y-2">
       <div className="flex flex-wrap gap-2">
-        <Select size="sm" className="w-32" aria-label="Type" value={f.kind} onValueChange={v => set('kind', v)}
-          options={[{ value: 'whatsapp', label: 'WhatsApp' }, ...labelled(['email', 'call', 'meeting', 'note', 'document', 'other'])]} />
+        <Select size="sm" className="w-36" aria-label="Channel" value={f.kind} onValueChange={v => set('kind', v)}
+          options={Object.entries(INTERACTIONS).map(([value, i]) => ({ value, label: i.label }))} />
         <Select size="sm" className="w-32" aria-label="Direction" value={f.direction} onValueChange={v => set('direction', v)}
           options={[{ value: 'inbound', label: 'From buyer' }, { value: 'outbound', label: 'To buyer' }, { value: 'internal', label: 'Internal' }]} />
         {f.direction === 'inbound' && (
@@ -134,7 +148,10 @@ function DealDetail() {
   const id = useSearchParams().get('id')
   const [loading, setLoading] = useState(true)
   const [d, setD] = useState<Row | null>(null)
+  const [siblings, setSiblings] = useState<Row[]>([])
   const [panel, setPanel] = useState<'' | 'activity' | 'follow-up'>('')
+  const [dialog, setDialog] = useState<'' | 'edit' | 'lost'>('')
+  const isAdmin = useIsAdmin()
 
   const load = useCallback(async () => {
     if (!id) return
@@ -158,6 +175,11 @@ function DealDetail() {
       handoff: handoff.data,
     })
     setLoading(false)
+    // Earlier or later work for the same customer, to link repeat business.
+    if (deal.data?.company_id) {
+      const { data: rows } = await c.from('deals').select('id, title, stage, created_at').eq('company_id', deal.data.company_id).neq('id', id).order('created_at', { ascending: false })
+      setSiblings(rows ?? [])
+    } else setSiblings([])
   }, [id])
 
   useEffect(() => { load() }, [load])
@@ -169,9 +191,11 @@ function DealDetail() {
   const deal = d.deal
   const timeline: TimelineEntry[] = [
     ...d.activities.map((a: Row) => ({
-      at: a.occurred_at, kind: `${a.kind} · ${a.direction}`, tone: VISIBILITY_TONE[a.visibility] ?? 'border-zinc-600',
-      title: a.subject || `${a.kind} ${a.direction === 'inbound' ? 'from' : a.direction === 'outbound' ? 'to' : 'about'} ${a.contacts?.full_name ?? 'buyer'}`,
+      at: a.occurred_at, kind: `${channelOf(a)} · ${a.direction}`, tone: VISIBILITY_TONE[a.visibility] ?? 'border-zinc-600',
+      title: a.subject || `${channelOf(a)} ${a.direction === 'inbound' ? 'from' : a.direction === 'outbound' ? 'to' : 'about'} ${a.contacts?.full_name ?? 'buyer'}`,
       detail: a.body ?? undefined, badge: a.visibility === 'delivered' ? 'delivered' : a.visibility === 'draft' ? 'draft' : 'internal note',
+      // Only a buyer's own message or a meeting can confirm a scope.
+      confirms: a.visibility !== 'draft' && (a.kind === 'meeting' || (a.direction === 'inbound' && a.kind !== 'note')) ? a.id : undefined,
     })),
     ...d.history.map((h: Row) => ({
       at: h.changed_at, kind: 'stage', tone: 'border-blue-600',
@@ -189,6 +213,21 @@ function DealDetail() {
     })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
 
+  const patchDeal = async (patch: Row, done: string) => {
+    const { data: rows, error } = await db().from('deals').update(patch).eq('id', deal.id).eq('version', deal.version).select('id')
+    if (error) toast.error(error.message)
+    else if (!rows?.length) toast.error('Someone else changed this deal. It has been reloaded.')
+    else toast.success(done)
+    load()
+  }
+  const gaps = missingSteps(deal)
+  const confirmedBy = d.activities.find((a: Row) => a.id === deal.scope_confirmed_activity_id)
+  const facts = [
+    ['Buyer type', labelOf(BUYER_TYPES, deal.buyer_type)], ['Market', deal.market_country ? `${countryName(deal.market_country)}${deal.market_time_zone ? ` (${deal.market_time_zone})` : ''}` : 'Unknown'],
+    ['Service', labelOf(SERVICES, deal.service)], ['Engagement', labelOf(ENGAGEMENTS, deal.engagement_type)], ['Found through', labelOf(ACQUISITION_CHANNELS, deal.acquisition_channel)],
+    ...(deal.secondary_capabilities?.length ? [['Other capabilities', deal.secondary_capabilities.join(', ')]] : []),
+  ]
+
   const latestAssessment = (kind: string) => d.assessments.find((a: Row) => a.kind === kind)
   const tech = latestAssessment('technical')
   const comm = latestAssessment('commercial')
@@ -202,21 +241,41 @@ function DealDetail() {
       <header className="space-y-1">
         <h1 className="text-2xl font-bold text-zinc-100">{deal.title}</h1>
         <p className="text-sm text-zinc-400">
-          {deal.stage} · owner {deal.owner ?? 'unassigned'} · est. {deal.currency} {Number(deal.value).toLocaleString()} (not booked)
+          {deal.stage} · owner {deal.owner ?? 'unassigned'} · {isPriced(deal) ? `${labelOf(VALUE_STATUSES, deal.value_status).toLowerCase()} ${dealValue(deal)}` : 'unpriced'}
+          {deal.forecast_status !== 'active' && ` · ${cap(deal.forecast_status)}`}
           {deal.companies ? ` · ${deal.companies.name}` : ''} · v{deal.version}
         </p>
         <p className="text-sm text-indigo-300">
           {deal.next_action ? `Next: ${deal.next_action} · review ${when(deal.next_review_at)}` : deal.waiting_reason ? `Waiting: ${deal.waiting_reason}` : 'No next action recorded'}
         </p>
-        {deal.stage === 'Lost' && deal.closed_reason && <p className="text-sm text-red-400">Lost: {deal.closed_reason}</p>}
-        <div className="flex gap-2 pt-2">
+        {gaps.length > 0 && <p className="text-sm text-amber-400">Needs {gaps.join(', ')}</p>}
+        {deal.value_review && <p className="text-sm text-amber-400">The fee was recorded as 0. Edit the deal to enter it or confirm that it is unpriced.</p>}
+        {deal.scope_confirmed_activity_id && (
+          <p className="text-sm text-emerald-400">
+            Buyer confirmed{confirmedBy ? ` in ${channelOf(confirmedBy)}, ${when(confirmedBy.occurred_at)}` : ''}
+            <button className="ml-2 text-xs text-zinc-400 hover:underline" onClick={() => patchDeal({ scope_confirmed_activity_id: null }, 'Confirmation removed')}>Remove</button>
+          </p>
+        )}
+        {deal.stage === 'Lost' && deal.closed_reason && <p className="text-sm text-red-400">Lost: {labelOf(LOSS_CATEGORIES, deal.loss_category, 'no category')} · {deal.closed_reason}</p>}
+        <div className="flex flex-wrap gap-2 pt-2">
+          <Select size="sm" className="w-40" aria-label="Stage" value={deal.stage} options={opts(STAGES)}
+            onValueChange={v => v === 'Lost' ? setDialog('lost') : patchDeal({ stage: v }, `Moved to ${v}`)} />
+          <Button size="sm" variant="outline" onClick={() => setDialog('edit')}><Pencil className="w-3.5 h-3.5" /> Edit deal</Button>
           <Button size="sm" variant={panel === 'activity' ? 'default' : 'outline'} onClick={() => setPanel(p => p === 'activity' ? '' : 'activity')}>
             <MessageSquarePlus className="w-3.5 h-3.5" /> Log activity
           </Button>
           <Button size="sm" variant={panel === 'follow-up' ? 'default' : 'outline'} onClick={() => setPanel(p => p === 'follow-up' ? '' : 'follow-up')}>
             <AlarmClockPlus className="w-3.5 h-3.5" /> Add follow-up
           </Button>
+          {!['Won', 'Lost'].includes(deal.stage) && <Button size="sm" variant="ghost" onClick={() => setDialog('lost')}>Close as lost</Button>}
         </div>
+        <Dialog open={dialog === 'edit'} onOpenChange={o => { if (!o) setDialog('') }}>
+          <DialogContent className="max-w-2xl">
+            <DialogHeader><DialogTitle className="pr-6">Edit deal</DialogTitle></DialogHeader>
+            {dialog === 'edit' && <DealForm deal={deal} onSave={() => { setDialog(''); load() }} onClose={() => setDialog('')} />}
+          </DialogContent>
+        </Dialog>
+        <LostDialog deal={dialog === 'lost' ? deal : null} onClose={() => setDialog('')} onDone={load} />
         {panel === 'activity' && <LogActivity deal={deal} onDone={() => { setPanel(''); load() }} />}
         {panel === 'follow-up' && <AddFollowUp deal={deal} onDone={() => { setPanel(''); load() }} />}
       </header>
@@ -235,6 +294,8 @@ function DealDetail() {
         </section>
       )}
 
+      {isAdmin && <DealMoney key={deal.id} deal={deal} handoff={d.handoff} />}
+
       <div className="grid lg:grid-cols-3 gap-6">
         <section className="lg:col-span-2 space-y-3">
           <h2 className="text-sm font-semibold text-zinc-300">Timeline</h2>
@@ -247,11 +308,37 @@ function DealDetail() {
               </div>
               <p className="text-sm text-zinc-100 mt-1">{t.title}</p>
               {t.detail && <p className="text-xs text-zinc-400 mt-1 whitespace-pre-wrap line-clamp-6">{t.detail}</p>}
+              {t.confirms && t.confirms === deal.scope_confirmed_activity_id && <p className="text-xs text-emerald-400 mt-1">Confirms a current scope or purchase discussion</p>}
+              {t.confirms && t.confirms !== deal.scope_confirmed_activity_id && !['Won', 'Lost'].includes(deal.stage) && (
+                <button className="text-xs text-indigo-400 hover:underline mt-1" title="The buyer describes a current scope or a decision to buy"
+                  onClick={() => patchDeal({ scope_confirmed_activity_id: t.confirms }, 'Marked as buyer confirmed')}>Buyer confirms the scope here</button>
+              )}
             </div>
           ))}
         </section>
 
         <aside className="space-y-6">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-300 mb-2">Commercial brief</h2>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs mb-3">
+              {facts.map(([label, value]) => <div key={label} className="contents"><dt className="text-zinc-500">{label}</dt><dd className={value === 'Unknown' ? 'text-zinc-500' : 'text-zinc-200'}>{value}</dd></div>)}
+            </dl>
+            <BriefSummary row={deal} />
+          </div>
+
+          {siblings.length > 0 && (
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-300 mb-2">Same customer</h2>
+              {siblings.map(x => <Link key={x.id} href={`/dashboard/deals?id=${x.id}`} className="block text-xs text-zinc-200 hover:text-indigo-300 py-0.5">{x.title} <span className="text-zinc-500">{x.stage}</span></Link>)}
+              <label className="block mt-2 space-y-1">
+                <span className="block text-xs text-zinc-500">Repeat business from</span>
+                <Select size="sm" aria-label="Repeat business from" value={deal.repeat_of_deal_id ?? ''}
+                  onValueChange={v => patchDeal({ repeat_of_deal_id: v || null }, 'Saved')}
+                  options={[{ value: '', label: 'Not repeat business' }, ...siblings.map(x => ({ value: x.id, label: x.title, hint: x.stage }))]} />
+              </label>
+            </div>
+          )}
+
           <div>
             <h2 className="text-sm font-semibold text-zinc-300 mb-2">People</h2>
             {deal.deal_participants.map((p: Row) => (

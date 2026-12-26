@@ -1,0 +1,1395 @@
+{
+  "version": 1,
+  "about": "Fictional requests and exact answers of /api/v1 for the agent service and the website. Run in order against an empty disposable CRM with tests/contract-check.mjs; the other repositories keep their own copies.",
+  "notation": {
+    "<uuid> <time> <int> <any>": "a value of that kind",
+    "{{name}}": "a value saved from an earlier answer (save)",
+    "...": "further fields that are not part of this contract",
+    "auth": "agent:<key> = CRM_API_TOKEN + X-Actor (and X-Initiator of an admin); website = CRM_WEBSITE_INTAKE_TOKEN; lark = CRM_LARK_GATEWAY_TOKEN; human = a signed-in admin"
+  },
+  "cases": [
+    {
+      "id": "capabilities",
+      "description": "Ask before using an optional feature. Missing or false means do not use it.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "GET",
+        "path": "/capabilities/"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "draft_send_phases": true
+          }
+        }
+      }
+    },
+    {
+      "id": "no-token",
+      "description": "Every route needs a token.",
+      "request": {
+        "auth": "none",
+        "method": "GET",
+        "path": "/capabilities/"
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": "Missing bearer token"
+        }
+      }
+    },
+    {
+      "id": "lead-create",
+      "description": "A researched lead with structured company, contact and commercial fields.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/leads/",
+        "idempotency_key": "T-1-a1-i0",
+        "body": {
+          "title": "Example Agency: Order API integration",
+          "source_type": "marketplace",
+          "source_name": "board.example",
+          "source_url": "https://board.example/agency",
+          "source_published_at": "2026-12-01T00:00:00Z",
+          "project": "Order API integration",
+          "geography": "Singapore, remote",
+          "company": {
+            "name": "Example Agency",
+            "domain": "agency.example",
+            "country": "SG",
+            "industry": "Software agency"
+          },
+          "contact": {
+            "name": "Ana Example",
+            "email": "ana@agency.example",
+            "title": "Delivery Director"
+          },
+          "vendor_intent": "explicit",
+          "buyer_type": "agency_integrator",
+          "market_country": "SG",
+          "market_time_zone": "Asia/Singapore",
+          "service": "data_integration",
+          "secondary_capabilities": [
+            "cloud_infrastructure"
+          ],
+          "engagement_type": "subcontracted",
+          "acquisition_channel": "marketplace",
+          "commercial_brief": {
+            "work_package": "Connect two order APIs",
+            "open_questions": "Sandbox access"
+          },
+          "buying_signals": [
+            "Public request for an integration partner"
+          ],
+          "inferred_needs": [
+            "Order data in one place"
+          ],
+          "recommended_action": "Reply on the marketplace",
+          "decision": "pursue",
+          "decision_reason": "Specific, small and remote",
+          "unknowns": [
+            "Payment terms"
+          ],
+          "agent_objective_ref": "O-7",
+          "evidence": [
+            {
+              "kind": "vendor_request",
+              "strength": "strong",
+              "url": "https://board.example/agency",
+              "excerpt": "Looking for a partner to integrate two order APIs. Budget US$500.",
+              "published_at": "2026-12-01T00:00:00Z"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "data": {
+            "title": "Example Agency: Order API integration",
+            "project": "Order API integration",
+            "vendor_intent": "explicit",
+            "buyer_type": "agency_integrator",
+            "market_country": "SG",
+            "market_time_zone": "Asia/Singapore",
+            "service": "data_integration",
+            "secondary_capabilities": [
+              "cloud_infrastructure"
+            ],
+            "engagement_type": "subcontracted",
+            "acquisition_channel": "marketplace",
+            "commercial_brief": {
+              "work_package": "Connect two order APIs",
+              "open_questions": "Sandbox access"
+            },
+            "buying_signals": [
+              "Public request for an integration partner"
+            ],
+            "inferred_needs": [
+              "Order data in one place"
+            ],
+            "recommended_action": "Reply on the marketplace",
+            "decision": "pursue",
+            "decision_reason": "Specific, small and remote",
+            "unknowns": [
+              "Payment terms"
+            ],
+            "agent_objective_ref": "O-7",
+            "source_type": "marketplace",
+            "source_name": "board.example",
+            "source_url": "https://board.example/agency",
+            "id": "<uuid>",
+            "owner": "raka",
+            "status": "qualified",
+            "version": 1,
+            "deal_id": null,
+            "...": "the lead's other columns"
+          },
+          "created": true
+        }
+      },
+      "save": {
+        "lead_id": "data.id"
+      }
+    },
+    {
+      "id": "lead-create-again",
+      "description": "The same opportunity found again adds evidence, never a second lead.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/leads/",
+        "idempotency_key": "T-2-a1-i0",
+        "body": {
+          "title": "Example Agency: Order API integration",
+          "source_type": "marketplace",
+          "source_name": "board.example",
+          "source_url": "https://board.example/agency",
+          "source_published_at": "2026-12-01T00:00:00Z",
+          "project": "Order API integration",
+          "geography": "Singapore, remote",
+          "company": {
+            "name": "Example Agency",
+            "domain": "agency.example",
+            "country": "SG",
+            "industry": "Software agency"
+          },
+          "contact": {
+            "name": "Ana Example",
+            "email": "ana@agency.example",
+            "title": "Delivery Director"
+          },
+          "vendor_intent": "explicit",
+          "buyer_type": "agency_integrator",
+          "market_country": "SG",
+          "market_time_zone": "Asia/Singapore",
+          "service": "data_integration",
+          "secondary_capabilities": [
+            "cloud_infrastructure"
+          ],
+          "engagement_type": "subcontracted",
+          "acquisition_channel": "marketplace",
+          "commercial_brief": {
+            "work_package": "Connect two order APIs",
+            "open_questions": "Sandbox access"
+          },
+          "buying_signals": [
+            "Public request for an integration partner"
+          ],
+          "inferred_needs": [
+            "Order data in one place"
+          ],
+          "recommended_action": "Reply on the marketplace",
+          "decision": "pursue",
+          "decision_reason": "Specific, small and remote",
+          "unknowns": [
+            "Payment terms"
+          ],
+          "agent_objective_ref": "O-7",
+          "evidence": [
+            {
+              "kind": "vendor_request",
+              "strength": "strong",
+              "url": "https://board.example/agency",
+              "excerpt": "Looking for a partner to integrate two order APIs. Budget US$500.",
+              "published_at": "2026-12-01T00:00:00Z"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "id": "{{lead_id}}",
+            "...": "…"
+          },
+          "created": false
+        }
+      }
+    },
+    {
+      "id": "lead-second-project",
+      "description": "A second named project on the same page at the same company is its own lead.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/leads/",
+        "idempotency_key": "T-1-a1-i1",
+        "body": {
+          "title": "Example Agency: Stock sync",
+          "source_type": "marketplace",
+          "source_name": "board.example",
+          "source_url": "https://board.example/agency",
+          "source_published_at": "2026-12-01T00:00:00Z",
+          "project": "Stock sync",
+          "geography": "Singapore, remote",
+          "company": {
+            "name": "Example Agency",
+            "domain": "agency.example",
+            "country": "SG",
+            "industry": "Software agency"
+          },
+          "contact": {
+            "name": "Ana Example",
+            "email": "ana@agency.example",
+            "title": "Delivery Director"
+          },
+          "vendor_intent": "explicit",
+          "buyer_type": "agency_integrator",
+          "market_country": "SG",
+          "market_time_zone": "Asia/Singapore",
+          "service": "data_integration",
+          "secondary_capabilities": [
+            "cloud_infrastructure"
+          ],
+          "engagement_type": "subcontracted",
+          "acquisition_channel": "marketplace",
+          "commercial_brief": {
+            "work_package": "Connect two order APIs",
+            "open_questions": "Sandbox access"
+          },
+          "buying_signals": [
+            "Public request for an integration partner"
+          ],
+          "inferred_needs": [
+            "Order data in one place"
+          ],
+          "recommended_action": "Reply on the marketplace",
+          "decision": "pursue",
+          "decision_reason": "Specific, small and remote",
+          "unknowns": [
+            "Payment terms"
+          ],
+          "agent_objective_ref": "O-7",
+          "evidence": [
+            {
+              "kind": "vendor_request",
+              "strength": "strong",
+              "url": "https://board.example/agency",
+              "excerpt": "Looking for a partner to integrate two order APIs. Budget US$500.",
+              "published_at": "2026-12-01T00:00:00Z"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "data": {
+            "id": "<uuid>",
+            "project": "Stock sync",
+            "...": "…"
+          },
+          "created": true
+        }
+      },
+      "save": {
+        "second_lead_id": "data.id"
+      }
+    },
+    {
+      "id": "lead-get",
+      "description": "One exact lead, however old.",
+      "request": {
+        "auth": "agent:adrian",
+        "method": "GET",
+        "path": "/leads/{{lead_id}}/"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "title": "Example Agency: Order API integration",
+            "project": "Order API integration",
+            "vendor_intent": "explicit",
+            "buyer_type": "agency_integrator",
+            "market_country": "SG",
+            "market_time_zone": "Asia/Singapore",
+            "service": "data_integration",
+            "secondary_capabilities": [
+              "cloud_infrastructure"
+            ],
+            "engagement_type": "subcontracted",
+            "acquisition_channel": "marketplace",
+            "commercial_brief": {
+              "work_package": "Connect two order APIs",
+              "open_questions": "Sandbox access"
+            },
+            "buying_signals": [
+              "Public request for an integration partner"
+            ],
+            "inferred_needs": [
+              "Order data in one place"
+            ],
+            "recommended_action": "Reply on the marketplace",
+            "decision": "pursue",
+            "decision_reason": "Specific, small and remote",
+            "unknowns": [
+              "Payment terms"
+            ],
+            "agent_objective_ref": "O-7",
+            "source_type": "marketplace",
+            "source_name": "board.example",
+            "source_url": "https://board.example/agency",
+            "id": "{{lead_id}}",
+            "owner": "raka",
+            "status": "qualified",
+            "version": 1,
+            "deal_id": null,
+            "...": "the lead's other columns",
+            "company": {
+              "id": "<uuid>",
+              "name": "Example Agency",
+              "domain": "agency.example",
+              "country": "SG",
+              "industry": "Software agency",
+              "size_range": null
+            },
+            "contact": {
+              "id": "<uuid>",
+              "full_name": "Ana Example",
+              "email": "ana@agency.example",
+              "job_title": "Delivery Director",
+              "do_not_contact": false,
+              "...": "linkedin_url, phone_e164, preferred_channel, language, time_zone, dnc_scope, dnc_at"
+            },
+            "lead_evidence": [
+              {
+                "kind": "vendor_request",
+                "strength": "strong",
+                "url": "https://board.example/agency",
+                "...": "…"
+              }
+            ],
+            "website_enquiries": [],
+            "deal": null,
+            "suppression": {
+              "suppressed": false,
+              "scope": null,
+              "since": null
+            }
+          }
+        }
+      },
+      "save": {
+        "contact_id": "data.contact.id"
+      }
+    },
+    {
+      "id": "lead-get-missing",
+      "description": "An unknown id is 404. Never fall back to another lead.",
+      "request": {
+        "auth": "agent:adrian",
+        "method": "GET",
+        "path": "/leads/00000000-0000-4000-8000-00000000dead/"
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": "Lead not found"
+        }
+      }
+    },
+    {
+      "id": "lead-get-daniel",
+      "description": "Delivery and finance agents have no access to leads.",
+      "request": {
+        "auth": "agent:daniel",
+        "method": "GET",
+        "path": "/leads/{{lead_id}}/"
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "daniel has no access to this; ask the admin"
+        }
+      }
+    },
+    {
+      "id": "lead-convert-agent",
+      "description": "Agents recommend a conversion; they cannot perform it.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/leads/{{lead_id}}/convert/",
+        "idempotency_key": "T-3-a1-i0",
+        "body": {
+          "expected_version": 1
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "A person converts leads in the CRM; recommend it on the lead instead"
+        }
+      }
+    },
+    {
+      "id": "activity-linkedin",
+      "description": "A LinkedIn message: kind other, with its channel.",
+      "request": {
+        "auth": "agent:adrian",
+        "method": "POST",
+        "path": "/activities/",
+        "idempotency_key": "T-4-a1-i0",
+        "body": {
+          "lead_id": "{{lead_id}}",
+          "kind": "other",
+          "channel": "linkedin",
+          "direction": "inbound",
+          "visibility": "delivered",
+          "buyer_signal": "neutral",
+          "occurred_at": "2026-12-02T03:00:00Z",
+          "body": "Can you share an example?"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "data": {
+            "id": "<uuid>",
+            "kind": "other",
+            "channel": "linkedin",
+            "direction": "inbound",
+            "lead_id": "{{lead_id}}",
+            "...": "…"
+          },
+          "created": true
+        }
+      }
+    },
+    {
+      "id": "profile-create",
+      "description": "An admin adds a paused profile. Known labels are stored as keys.",
+      "request": {
+        "auth": "human",
+        "method": "POST",
+        "path": "/admin/prospecting-profiles/",
+        "body": {
+          "name": "Example profile",
+          "status": "paused",
+          "markets": [
+            "Singapore"
+          ],
+          "industries": [
+            "Software agencies"
+          ],
+          "decision_makers": [
+            "CTO"
+          ],
+          "services": [
+            "Data & Systems Integration",
+            "Blockchain advice"
+          ],
+          "discovery_goal": 3,
+          "qualification_goal": 3,
+          "schedule_days": [
+            3
+          ],
+          "schedule_time": "08:00",
+          "time_zone": "Asia/Jakarta"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "data": {
+            "id": "<uuid>",
+            "status": "paused",
+            "services": [
+              "data_integration",
+              "Blockchain advice"
+            ],
+            "...": "…"
+          }
+        }
+      },
+      "save": {
+        "profile_id": "data.id"
+      }
+    },
+    {
+      "id": "profiles-list",
+      "description": "Inventory for overlap checks. Reading it queues nothing.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "GET",
+        "path": "/prospecting/profiles/"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": [
+            {
+              "id": "{{profile_id}}",
+              "name": "Example profile",
+              "status": "paused",
+              "markets": [
+                "Singapore"
+              ],
+              "industries": [
+                "Software agencies"
+              ],
+              "company_size_min": null,
+              "company_size_max": null,
+              "decision_makers": [
+                "CTO"
+              ],
+              "services": [
+                "data_integration"
+              ],
+              "services_to_review": [
+                "Blockchain advice"
+              ],
+              "services_original": [
+                "data_integration",
+                "Blockchain advice"
+              ],
+              "notes": null,
+              "discovery_goal": 3,
+              "qualification_goal": 3,
+              "schedule_days": [
+                3
+              ],
+              "schedule_time": "08:00:00",
+              "time_zone": "Asia/Jakarta",
+              "owner_key": "raka",
+              "accountable_key": "nadia",
+              "updated_at": "<time>",
+              "scheduler": "crm",
+              "queued_runs": 0,
+              "running_runs": 0,
+              "last_run": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "profiles-denied",
+      "description": "Only the profile's owner and accountable agent may read it.",
+      "request": {
+        "auth": "agent:clara",
+        "method": "GET",
+        "path": "/prospecting/profiles/"
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "Not allowed for this caller"
+        }
+      }
+    },
+    {
+      "id": "funnel",
+      "description": "The weekly comparison: Monday 00:00 to Sunday 23:59:59.999 in Jakarta. `approached` and `inbound` are null when empty. No money.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "GET",
+        "path": "/reports/funnel/?group_by=acquisition_channel&from=2026-11-29T17:00:00.000Z&to=2026-12-06T16:59:59.999Z&cutoff=2026-12-06T16:59:59.999Z"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "group_by": "acquisition_channel",
+            "from": "<time>",
+            "to": "<time>",
+            "cutoff": "<time>",
+            "generated_at": "<time>",
+            "groups": [
+              {
+                "key": "marketplace",
+                "approached": null,
+                "inbound": {
+                  "opportunities": {
+                    "count": "<int>",
+                    "records": "<any>"
+                  },
+                  "replied": {
+                    "count": "<int>",
+                    "records": "<any>"
+                  },
+                  "positive": {
+                    "count": "<int>",
+                    "records": "<any>"
+                  },
+                  "meetings": {
+                    "count": "<int>",
+                    "records": "<any>"
+                  },
+                  "proposals": {
+                    "count": "<int>",
+                    "records": "<any>"
+                  },
+                  "wins": {
+                    "count": "<int>",
+                    "records": "<any>"
+                  },
+                  "losses": {
+                    "count": "<int>",
+                    "records": "<any>"
+                  }
+                }
+              }
+            ],
+            "total": {
+              "approached": null,
+              "inbound": {
+                "opportunities": {
+                  "count": "<int>",
+                  "records": "<any>"
+                },
+                "replied": {
+                  "count": "<int>",
+                  "records": "<any>"
+                },
+                "positive": {
+                  "count": "<int>",
+                  "records": "<any>"
+                },
+                "meetings": {
+                  "count": "<int>",
+                  "records": "<any>"
+                },
+                "proposals": {
+                  "count": "<int>",
+                  "records": "<any>"
+                },
+                "wins": {
+                  "count": "<int>",
+                  "records": "<any>"
+                },
+                "losses": {
+                  "count": "<int>",
+                  "records": "<any>"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "draft-create",
+      "description": "An email draft. Nothing is sent.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/drafts/",
+        "idempotency_key": "T-5-a1-i0",
+        "body": {
+          "owner": "raka",
+          "lead_id": "{{lead_id}}",
+          "purpose": "First contact",
+          "channel": "email",
+          "recipients": [
+            {
+              "contact_id": "{{contact_id}}"
+            }
+          ],
+          "subject": "Your order APIs",
+          "body": "Hello Ana, …"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "data": {
+            "id": "<uuid>",
+            "status": "draft",
+            "current_revision": 1,
+            "current": {
+              "revision": 1,
+              "channel": "email",
+              "...": "…"
+            },
+            "...": "…"
+          }
+        }
+      },
+      "save": {
+        "draft_id": "data.id"
+      }
+    },
+    {
+      "id": "reserve-unapproved",
+      "description": "No human approval, no reservation.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/drafts/{{draft_id}}/sent/",
+        "body": {
+          "phase": "reserve",
+          "revision": 1,
+          "provider_account": "raka@mail.example",
+          "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "cannot send: this revision is not approved (draft is draft)"
+        }
+      }
+    },
+    {
+      "id": "approval-request",
+      "description": "Ask for approval of the exact revision.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/approvals/",
+        "idempotency_key": "T-5-a1-i1",
+        "body": {
+          "draft_id": "{{draft_id}}",
+          "revision": 1
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "data": {
+            "id": "<uuid>",
+            "revision": 1,
+            "status": "pending",
+            "...": "…"
+          },
+          "created": true
+        }
+      },
+      "save": {
+        "approval_id": "data.id"
+      }
+    },
+    {
+      "id": "approval-agent",
+      "description": "Agents cannot decide approvals.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/approvals/{{approval_id}}/decision/",
+        "body": {
+          "decision": "approved",
+          "revision": 1
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "Agents cannot decide approvals"
+        }
+      }
+    },
+    {
+      "id": "approval-decide",
+      "description": "An admin approves revision 1.",
+      "request": {
+        "auth": "human",
+        "method": "POST",
+        "path": "/approvals/{{approval_id}}/decision/",
+        "body": {
+          "decision": "approved",
+          "revision": 1
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "id": "{{approval_id}}",
+            "status": "approved",
+            "...": "…"
+          }
+        }
+      }
+    },
+    {
+      "id": "reserve",
+      "description": "Before SMTP. Send only on state reserved. Nothing appears in reports yet.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/drafts/{{draft_id}}/sent/",
+        "idempotency_key": "reserve-{{draft_id}}-r1",
+        "body": {
+          "phase": "reserve",
+          "revision": 1,
+          "provider_account": "raka@mail.example",
+          "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "reservation_id": "<uuid>",
+            "state": "reserved",
+            "draft_id": "{{draft_id}}",
+            "revision": 1,
+            "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>",
+            "recipients": [
+              "ana@agency.example"
+            ],
+            "reserved_at": "<time>",
+            "activity_id": null,
+            "finalized_at": null
+          }
+        }
+      },
+      "save": {
+        "reservation_id": "data.reservation_id"
+      }
+    },
+    {
+      "id": "reserve-again",
+      "description": "Repeat it right before every attempt: every check runs again.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/drafts/{{draft_id}}/sent/",
+        "idempotency_key": "reserve-{{draft_id}}-r1",
+        "body": {
+          "phase": "reserve",
+          "revision": 1,
+          "provider_account": "raka@mail.example",
+          "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "reservation_id": "{{reservation_id}}",
+            "state": "reserved",
+            "draft_id": "{{draft_id}}",
+            "revision": 1,
+            "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>",
+            "recipients": [
+              "ana@agency.example"
+            ],
+            "reserved_at": "<time>",
+            "activity_id": null,
+            "finalized_at": null
+          }
+        }
+      }
+    },
+    {
+      "id": "reserve-other-author",
+      "description": "Only the agent who wrote the draft may send it.",
+      "request": {
+        "auth": "agent:clara",
+        "method": "POST",
+        "path": "/drafts/{{draft_id}}/sent/",
+        "body": {
+          "phase": "reserve",
+          "revision": 1,
+          "provider_account": "raka@mail.example",
+          "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "clara did not write this draft and may not send it"
+        }
+      }
+    },
+    {
+      "id": "unphased-automated",
+      "description": "One-step confirmation is refused once a two-step send has started.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/drafts/{{draft_id}}/sent/",
+        "idempotency_key": "send-{{draft_id}}-r1",
+        "body": {
+          "revision": 1,
+          "provider_account": "raka@mail.example",
+          "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "Automated sends need phase reserve and finalize; see GET /capabilities/"
+        }
+      }
+    },
+    {
+      "id": "finalize-wrong-message",
+      "description": "The ids must match the reservation.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/drafts/{{draft_id}}/sent/",
+        "body": {
+          "phase": "finalize",
+          "reservation_id": "{{reservation_id}}",
+          "provider_message_id": "<other@mail.example>",
+          "revision": 1,
+          "outcome": "accepted",
+          "occurred_at": "2026-12-03T03:00:00Z"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "the reservation is for another revision or message"
+        }
+      }
+    },
+    {
+      "id": "finalize",
+      "description": "The provider accepted it: one activity, linked follow-ups done, one event.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/drafts/{{draft_id}}/sent/",
+        "idempotency_key": "finalize-{{draft_id}}-r1-accepted",
+        "body": {
+          "phase": "finalize",
+          "reservation_id": "{{reservation_id}}",
+          "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>",
+          "revision": 1,
+          "outcome": "accepted",
+          "occurred_at": "2026-12-03T03:00:00Z"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "reservation_id": "{{reservation_id}}",
+            "state": "accepted",
+            "draft_id": "{{draft_id}}",
+            "revision": 1,
+            "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>",
+            "recipients": [
+              "ana@agency.example"
+            ],
+            "reserved_at": "<time>",
+            "activity_id": "<uuid>",
+            "finalized_at": "<time>"
+          }
+        }
+      },
+      "save": {
+        "activity_id": "data.activity_id"
+      }
+    },
+    {
+      "id": "finalize-again",
+      "description": "A lost answer: finalize again, never send again.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/drafts/{{draft_id}}/sent/",
+        "idempotency_key": "finalize-{{draft_id}}-r1-accepted",
+        "body": {
+          "phase": "finalize",
+          "reservation_id": "{{reservation_id}}",
+          "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>",
+          "revision": 1,
+          "outcome": "accepted",
+          "occurred_at": "2026-12-03T03:00:00Z"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "reservation_id": "{{reservation_id}}",
+            "state": "accepted",
+            "draft_id": "{{draft_id}}",
+            "revision": 1,
+            "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>",
+            "recipients": [
+              "ana@agency.example"
+            ],
+            "reserved_at": "<time>",
+            "activity_id": "{{activity_id}}",
+            "finalized_at": "<time>"
+          }
+        }
+      }
+    },
+    {
+      "id": "finalize-conflict",
+      "description": "A settled attempt keeps its outcome.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/drafts/{{draft_id}}/sent/",
+        "idempotency_key": "finalize-{{draft_id}}-r1-failed",
+        "body": {
+          "phase": "finalize",
+          "reservation_id": "{{reservation_id}}",
+          "provider_message_id": "<draft-{{draft_id}}-r1@mail.example>",
+          "revision": 1,
+          "outcome": "failed",
+          "occurred_at": "2026-12-03T03:00:00Z"
+        }
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "error": "this attempt is already accepted"
+        }
+      }
+    },
+    {
+      "id": "intake",
+      "description": "A website enquiry. The receipt is all the website learns.",
+      "request": {
+        "auth": "website",
+        "method": "POST",
+        "path": "/intake/website/",
+        "idempotency_key": "website:7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+        "body": {
+          "submission_id": "7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+          "email": "buyer@example.com",
+          "organization": "Example Agency",
+          "intent": "partner",
+          "service": "data_integration",
+          "locale": "en",
+          "origin_path": "/partners",
+          "description": "We need a partner to integrate two order APIs.",
+          "budget_text": "500–750",
+          "currency": "USD",
+          "timeline": "Next month"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "data": {
+            "id": "<uuid>"
+          },
+          "created": true
+        }
+      },
+      "save": {
+        "receipt_id": "data.id"
+      }
+    },
+    {
+      "id": "intake-replay",
+      "description": "The same submission again returns the same receipt.",
+      "request": {
+        "auth": "website",
+        "method": "POST",
+        "path": "/intake/website/",
+        "idempotency_key": "website:7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+        "body": {
+          "submission_id": "7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+          "email": "buyer@example.com",
+          "organization": "Example Agency",
+          "intent": "partner",
+          "service": "data_integration",
+          "locale": "en",
+          "origin_path": "/partners",
+          "description": "We need a partner to integrate two order APIs.",
+          "budget_text": "500–750",
+          "currency": "USD",
+          "timeline": "Next month"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "id": "{{receipt_id}}"
+          },
+          "created": false
+        }
+      }
+    },
+    {
+      "id": "intake-conflict",
+      "description": "The same id with other content changes nothing.",
+      "request": {
+        "auth": "website",
+        "method": "POST",
+        "path": "/intake/website/",
+        "idempotency_key": "website:7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+        "body": {
+          "submission_id": "7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+          "email": "buyer@example.com",
+          "organization": "Example Agency",
+          "intent": "partner",
+          "service": "data_integration",
+          "locale": "en",
+          "origin_path": "/partners",
+          "description": "We need a partner to integrate two order APIs. Edited.",
+          "budget_text": "500–750",
+          "currency": "USD",
+          "timeline": "Next month"
+        }
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "error": "This submission was already received with different content"
+        }
+      }
+    },
+    {
+      "id": "intake-unknown-field",
+      "description": "Privileged or unknown fields are refused.",
+      "request": {
+        "auth": "website",
+        "method": "POST",
+        "path": "/intake/website/",
+        "idempotency_key": "website:7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+        "body": {
+          "submission_id": "7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+          "email": "buyer@example.com",
+          "organization": "Example Agency",
+          "intent": "partner",
+          "service": "data_integration",
+          "locale": "en",
+          "origin_path": "/partners",
+          "description": "We need a partner to integrate two order APIs.",
+          "budget_text": "500–750",
+          "currency": "USD",
+          "timeline": "Next month",
+          "owner": "raka"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "Invalid enquiry",
+          "details": {
+            "_": "unknown field"
+          }
+        }
+      }
+    },
+    {
+      "id": "intake-invalid",
+      "description": "Errors name the field, never its content.",
+      "request": {
+        "auth": "website",
+        "method": "POST",
+        "path": "/intake/website/",
+        "idempotency_key": "website:7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+        "body": {
+          "submission_id": "7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+          "email": "nobody",
+          "organization": "Example Agency",
+          "intent": "partner",
+          "service": "data_integration",
+          "locale": "en",
+          "origin_path": "/partners?ref=x",
+          "description": "We need a partner to integrate two order APIs.",
+          "budget_text": "500–750",
+          "currency": "USD",
+          "timeline": "Next month"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "Invalid enquiry",
+          "details": {
+            "email": "invalid",
+            "origin_path": "invalid"
+          }
+        }
+      }
+    },
+    {
+      "id": "intake-agent-token",
+      "description": "The agent token does not open the intake.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/intake/website/",
+        "idempotency_key": "website:7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+        "body": {
+          "submission_id": "7a961cb7-2fa9-4808-83f6-5a68d8156baf",
+          "email": "buyer@example.com",
+          "organization": "Example Agency",
+          "intent": "partner",
+          "service": "data_integration",
+          "locale": "en",
+          "origin_path": "/partners",
+          "description": "We need a partner to integrate two order APIs.",
+          "budget_text": "500–750",
+          "currency": "USD",
+          "timeline": "Next month"
+        }
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": "Invalid token"
+        }
+      }
+    },
+    {
+      "id": "intake-token-leads",
+      "description": "The intake token opens nothing else.",
+      "request": {
+        "auth": "website",
+        "method": "GET",
+        "path": "/leads/"
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": "Invalid token"
+        }
+      }
+    },
+    {
+      "id": "intake-token-approve",
+      "description": "…and cannot approve.",
+      "request": {
+        "auth": "website",
+        "method": "POST",
+        "path": "/approvals/{{approval_id}}/decision/",
+        "body": {
+          "decision": "approved",
+          "revision": 1
+        }
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": "Invalid token"
+        }
+      }
+    },
+    {
+      "id": "lark-token-leads",
+      "description": "The Lark gateway token only decides approvals.",
+      "request": {
+        "auth": "lark",
+        "method": "GET",
+        "path": "/leads/"
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "The Lark gateway can only decide approvals"
+        }
+      }
+    },
+    {
+      "id": "usage-victoria",
+      "description": "Victoria reads provider usage.",
+      "request": {
+        "auth": "agent:victoria",
+        "method": "GET",
+        "path": "/agent-tools/usage/"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "scope": "team",
+            "...": "…"
+          }
+        }
+      }
+    },
+    {
+      "id": "deal-convert",
+      "description": "A person converts the lead. No amount means unpriced.",
+      "request": {
+        "auth": "human",
+        "method": "POST",
+        "path": "/leads/{{second_lead_id}}/convert/",
+        "body": {
+          "expected_version": 1
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "data": {
+            "id": "<uuid>",
+            "lead_id": "{{second_lead_id}}",
+            "value": null,
+            "currency": null,
+            "value_status": "unknown",
+            "buyer_type": "agency_integrator",
+            "market_country": "SG",
+            "service": "data_integration",
+            "engagement_type": "subcontracted",
+            "acquisition_channel": "marketplace",
+            "...": "…"
+          }
+        }
+      },
+      "save": {
+        "deal_id": "data.id"
+      }
+    },
+    {
+      "id": "deal-daniel-open",
+      "description": "Daniel sees a deal only after it is won.",
+      "request": {
+        "auth": "agent:daniel",
+        "method": "GET",
+        "path": "/deals/{{deal_id}}/context/"
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "daniel can only work on won deals with a delivery handoff"
+        }
+      }
+    },
+    {
+      "id": "deal-won-agent",
+      "description": "No agent can mark a deal won.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "PATCH",
+        "path": "/deals/{{deal_id}}/",
+        "idempotency_key": "T-6-a1-i0",
+        "body": {
+          "expected_version": 1,
+          "stage": "Won",
+          "reason": "test"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "<any>",
+          "...": "…"
+        }
+      }
+    }
+  ]
+}

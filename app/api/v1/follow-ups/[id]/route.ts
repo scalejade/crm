@@ -1,5 +1,6 @@
 import type { NextRequest } from 'next/server'
-import { authenticate, audit, db, dbError, pick, readJson, requireInt, route, ApiError } from '@/lib/api-v1'
+import { authenticate, audit, db, dbError, pick, readJson, requireDeliveryDeal, requireInt, route, ApiError } from '@/lib/api-v1'
+import { isDelivery } from '@/lib/agent-scope'
 
 /**
  * Reschedule, reassign, pause, cancel or close a follow-up.
@@ -20,6 +21,12 @@ export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/v1/follow-
     const { data: cur, error: curErr } = await db().from('follow_ups').select('*').eq('id', id).maybeSingle()
     if (curErr) throw dbError(curErr)
     if (!cur) throw new ApiError(404, 'Follow-up not found')
+    if (isDelivery(caller)) {
+      if (cur.owner !== 'daniel' || (patch.owner && !['daniel', 'admin'].includes(patch.owner as string))) {
+        throw new ApiError(403, 'daniel changes only his own follow-ups')
+      }
+      await requireDeliveryDeal(caller, cur.deal_id)
+    }
     if (patch.status === 'done' && cur.draft_id) {
       const { data: draft } = await db().from('sales_drafts').select('status').eq('id', cur.draft_id).single()
       if (draft?.status !== 'sent') throw new ApiError(422, 'This follow-up closes when its draft is confirmed sent')
