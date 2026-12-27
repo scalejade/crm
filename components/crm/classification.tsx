@@ -43,7 +43,7 @@ export const optionsOf = (labels: Record<string, string>, empty?: string): Selec
   ...Object.entries(labels).map(([value, label]) => ({ value, label })),
 ]
 const byName = (codes: readonly string[]) => codes.map(c => ({ value: c, label: countryName(c) })).sort((a, b) => a.label.localeCompare(b.label))
-const COUNTRY_OPTIONS: SelectOption[] = [
+export const COUNTRY_OPTIONS: SelectOption[] = [
   { value: '', label: 'Unknown' },
   ...COMMON_COUNTRIES.map(c => ({ value: c, label: countryName(c) })),
   ...byName(COUNTRIES.filter(c => !COMMON_COUNTRIES.includes(c))),

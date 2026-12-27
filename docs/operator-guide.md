@@ -110,6 +110,90 @@ recorded it as sent, and it will not be sent again by itself.
 
 Choose *It did not go out* only when you are sure. The draft can then be sent again.
 
+### Cold email
+
+A *cold email* is a first email to someone who has never been in contact with us. When nobody answers, the CRM plans at most two follow-ups and
+then archives the thread. It never sends anything by itself. This is off until an admin switches it on in **Settings → Cold email**.
+
+You decide three things: that an email really is cold, the exact text of each email, and whether to write again after a long silence.
+
+| Working day | What happens | What you do |
+|---|---|---|
+| 0 | The mail server accepts the first email. The count starts here, not at your approval. | Confirm *cold*, approve the text |
+| 4 | Raka drafts one follow-up in the same thread | Approve, edit or skip |
+| 10 | Raka reviews whether a second one is useful. If so, he drafts it. | Approve, edit or skip |
+| 15 | Still silent: archived as *no response* | Nothing |
+| 90 | *Write again…* appears | Only if there is a new, verified reason |
+
+Days are working days where the recipient works. A late step moves the later ones, so emails never bunch up. Skipping day 4 also ends day 10.
+
+**Where to work.** *Cold email to review* in the Inbox shows what needs you today. *All cold email* has every thread by status. Each one shows the
+next step in the recipient's time, the last email, why the person is eligible, the reason for a pause and the history. *Why this email* is for you
+only. These controls never change the deal stage.
+
+- **Edit text** makes a new revision and asks for its approval. The earlier approval stops counting.
+- An approved email goes out between 09:00 and 16:00 in the recipient's working hours, so it may wait until the next working day.
+- **Pause** keeps the draft. If a draft was approved before a pause and doesn't go out afterwards, save the text again and approve that revision.
+- **Archive** doesn't block the person and doesn't lose the deal. **Stop** ends the thread for good.
+
+**When someone answers.** Any answer on any channel pauses the thread before anyone reads it. Record the answer on the lead or deal with its meaning:
+a positive one goes to Adrian, a rejection closes it, a later date sets one reminder. A plain "no", "stop" or "unsubscribe" suppresses the person at
+once, and nobody writes back.
+
+**What the system can't always see.** Use **Record mail…** on the thread when you notice one of these yourself:
+
+| Situation | Why it can be missed |
+|---|---|
+| Out of office | Only clear dates in English and Indonesian are read. Without one the thread waits for you. |
+| Bounce or complaint | Some mail servers send free text, and complaint reports reach us only if the provider forwards them |
+| An answer from another address | It doesn't match the thread if the message carries no reference to our email |
+| A call, WhatsApp or LinkedIn answer | Log it as an activity. Until then the CRM doesn't know. |
+
+**Working calendars.** For each country, enter the public holidays from the official list and the period for which the list is complete. Outside it, nothing is
+planned or sent. Friday prayers and shorter Ramadan hours are not in the calendar: postpone the step instead. The United States is on hold until we
+have a postal address to print, and Germany because it generally needs consent.
+
+### Before you switch cold email on
+
+- [ ] **SPF** lists the server that sends our mail, **DKIM** signs it, and **DMARC** has a policy and a report address somebody reads. A test email to an
+      outside mailbox shows `spf=pass`, `dkim=pass` and `dmarc=pass`.
+- [ ] **Answers are read.** Send a test email from an alias and answer it from outside. It must appear in the CRM within a few minutes.
+- [ ] **Automatic replies and bounces are noticed.** Test one out-of-office reply and one address that doesn't exist.
+- [ ] **Suppression works.** Answer a test email with "no". The contact must show *do not contact*, and an approved draft to them must be refused.
+- [ ] **Calendars** are complete for the countries you start with.
+- [ ] **The approver** in Settings is the right person, and has a Lark ID.
+- [ ] **Singapore:** open the Spam Control Act 2007 on sso.agc.gov.sg and check sections 6 and 7 against the text in the agents' `knowledge/outreach.md`:
+      when a message has a Singapore link, and the three volume limits (24 hours, 30 days, one year). That text was written without access to the page.
+- [ ] **Volume** in *All cold email* is far below those limits, follow-ups included. Emails sent outside the CRM and not logged are missing from it.
+- [ ] Legal advice for each country you write to. The CRM can't give it.
+
+### The cold email pilot
+
+The pilot answers one question: does a second follow-up help? Start it for one kind of buyer in **Settings → Cold email**. From then on, each company whose
+second follow-up was reviewed as useful is put in a group at random: **A** gets no second follow-up, **B** may get one. A company stays in its group. Earlier
+companies are not added. The result is under **Reports**.
+
+Every company counts in the group it was assigned to, whatever was sent. Each has a window from its first email until 20 working days later.
+
+| Number | Meaning |
+|---|---|
+| Positive answers, finished windows | Companies with at least one answer marked *positive* in the window, out of companies whose window has ended |
+| Qualified meetings, finished windows | The same for a logged meeting while the lead was qualified, or its deal was past *New* |
+| Window still open | Companies whose 20 days aren't over. They are not in the two rates above. |
+| With any answer | Any logged incoming message in the window. Automatic replies don't count. |
+| Answered after archiving | The person answered after the thread was archived |
+| Emails accepted | Emails the mail server took. It doesn't say they were read. |
+| Without a second follow-up | Includes group B companies where it was skipped, stopped or not yet sent |
+| Opportunities, Won in the window | Deals of these companies created, or won, before the window ended |
+| Won later | Won after the window. Kept apart, because the two groups had different time to get there. |
+| Opted out, Complained, Bounced | Companies with at least one, in the window |
+| With missing data | An answer nobody classified, a send nobody settled, or a won deal without an amount |
+| Window on an incomplete calendar | The end was estimated because a working calendar was missing |
+| Never assigned | Reached day 10 during the pilot but had no useful second follow-up, or the company couldn't be identified |
+
+Opened emails are not measured, because mail programs open messages by themselves. With fewer than 100 finished windows in a group, read the result as a
+direction only. A difference of one or two companies means nothing.
+
 ### The three saved views
 
 | View | What is in it |

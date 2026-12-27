@@ -127,6 +127,7 @@ export function pick(body: Record<string, unknown>, keys: readonly string[]) {
 export function dbError(error: { code?: string; message: string; details?: string | null; hint?: string | null }): ApiError {
   const status: Record<string, number> = {
     'PT409': 409, // version / revision conflict
+    'PT425': 425, // allowed, but not yet: `details` is the time to try again
     '40001': 409, // serialization_failure
     '23505': 409, // unique_violation
     '23514': 422, // check_violation

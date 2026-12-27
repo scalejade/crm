@@ -9,6 +9,7 @@ import type { UserProfile, SmtpConfig } from '@/types/database'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ColdSettings } from '@/components/crm/cold-settings'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Select } from '@/components/ui/select'
 import { RowActions } from '@/components/ui/dropdown-menu'
@@ -20,7 +21,7 @@ import { toast } from 'sonner'
 import {
   Users, Settings, Loader2, Mail, Server, Lock,
   CheckCircle2, Eye, EyeOff, Building2, Upload, Trash2, Image as ImageIcon, Clock, SlidersHorizontal, PanelLeft,
-  Pencil, Ban, ShieldCheck, Plus, Power, PowerOff, PlugZap,
+  Pencil, Ban, ShieldCheck, Plus, Power, PowerOff, MailQuestion, PlugZap,
 } from 'lucide-react'
 import { useNavPrefs } from '@/lib/nav-prefs-context'
 import { useIsAdmin } from '@/lib/role-context'
@@ -790,6 +791,11 @@ export default function SettingsPage() {
               <PlugZap className="w-3.5 h-3.5" /> Integrations
             </TabsTrigger>
           )}
+          {isAdmin && (
+            <TabsTrigger value="cold" className="flex items-center gap-1.5">
+              <MailQuestion className="w-3.5 h-3.5" /> Cold email
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="users">
@@ -810,6 +816,11 @@ export default function SettingsPage() {
         {isAdmin && (
           <TabsContent value="integrations">
             <IntegrationsPanel />
+          </TabsContent>
+        )}
+        {isAdmin && (
+          <TabsContent value="cold">
+            <ColdSettings />
           </TabsContent>
         )}
       </Tabs>

@@ -3,6 +3,7 @@
 // Everything waiting for a person, loaded once for the Inbox and the Overview.
 import { crmDb, type Row } from '@/lib/crm-db'
 import { isClosed, type Decision } from '@/lib/commercial'
+import { coldNext, coldViews, type ColdOverview } from '@/lib/cold-outreach'
 
 const DAY = 86400_000
 
@@ -22,6 +23,8 @@ export interface InboxData {
   dupes: Row[]
   dupeRecords: Record<string, Row>
   needsNextStep: Row[]
+  /** Cold email threads with their settings. Null on a database without them. */
+  cold: ColdOverview | null
 }
 
 /** A deal, contact or lead: whichever the message or task belongs to. */
@@ -48,6 +51,7 @@ export async function loadInbox(): Promise<InboxData> {
     c.from('leads').select('id, title, owner, source_name, captured_at, contact_id, companies(name)').eq('status', 'new').eq('source_type', 'inbound').gte('captured_at', since).order('captured_at'),
     c.from('draft_send_attempts').select('*, sales_drafts(id, purpose, deal_id, lead_id, deals(id, title), sales_draft_revisions(revision, subject))').in('state', ['reserved', 'uncertain']).order('reserved_at'),
   ])
+  const cold = await c.rpc('cold_overview').then((r: Row) => (r.error ? null : r.data as ColdOverview))
   const failed = results.find(r => r.error)
   if (failed) throw new Error(failed.error.message)
   const [approvals, ready, overdue, paused, upcoming, deadlines, inbound, outbound, dupes, openDeals, propApprovals, readyProps, enquiries, openSends]: Row[][] =
@@ -81,14 +85,16 @@ export async function loadInbox(): Promise<InboxData> {
   ])
 
   const sending = new Set(openSends.map(a => a.draft_id))
+  // The next step of a cold email thread is shown and changed there.
+  const ordinary = (rows: Row[]) => rows.filter(r => !r.cold_thread_id)
 
   return {
-    approvals, propApprovals, readyProps,
+    approvals, propApprovals, readyProps, cold,
     // While an automated send is open, "I sent it" would invite a second copy.
-    ready: ready.filter(d => !sending.has(d.id)),
+    ready: ordinary(ready).filter(d => !sending.has(d.id)),
     // A reservation normally closes within seconds. An old one means the sender stopped halfway.
     sendChecks: openSends.filter(a => a.state === 'uncertain' || Date.parse(a.checked_at) < now.getTime() - 15 * 60_000),
-    overdue, paused, upcoming, unanswered, dupes,
+    overdue: ordinary(overdue), paused: ordinary(paused), upcoming: ordinary(upcoming), unanswered, dupes,
     deadlines: deadlines.filter(l => l.status !== 'converted' || beforeProposal.has(l.deal_id)),
     enquiries: enquiries.filter(l => !lastOut.has(`l:${l.id}`) && !seen.has(`l:${l.id}`) && !(l.contact_id && lastOut.has(`c:${l.contact_id}`))),
     dupeRecords: Object.fromEntries(names.flatMap(n => (n.data ?? []) as Row[]).map(r => [r.id, r])),
@@ -125,6 +131,11 @@ export function decisionsFrom(d: InboxData): Decision[] {
       kind: 'approval', id: a.id, subject: a.sales_drafts?.deal_id ? `d:${a.sales_drafts.deal_id}` : `a:${a.id}`, buyer: a.sales_drafts?.deals?.title ?? 'Buyer',
       due: a.requested_at, owner: 'admin', href: '/dashboard/inbox#decisions',
       reason: `Draft revision ${a.revision} is waiting for approval`, action: `Decide on “${a.sales_drafts?.purpose ?? 'draft'}”`,
+    })),
+    ...(d.cold?.threads ?? []).filter(t => coldViews(t).includes('today') && t.draft?.status !== 'pending_approval').map((t): Decision => ({
+      kind: 'approval', id: t.id, subject: `c:${t.contact_id}`, buyer: t.contact_name ?? t.company_name ?? 'Buyer',
+      due: t.next_at ?? t.updated_at, owner: 'admin', href: '/dashboard/inbox?view=cold',
+      reason: 'Cold email needs a decision', action: coldNext(t),
     })),
     ...d.propApprovals.map((a): Decision => ({
       kind: 'approval', id: a.id, subject: a.proposals?.deal_id ? `d:${a.proposals.deal_id}` : `a:${a.id}`, buyer: a.proposals?.deals?.title ?? 'Buyer',

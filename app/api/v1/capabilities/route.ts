@@ -9,5 +9,5 @@ export const GET = route('capabilities.get', async (req) => {
   // The database answers, so an app deployed before the upgrade promises nothing.
   const { data, error } = await db().rpc('capabilities')
   const has = (error ? {} : data ?? {}) as Record<string, unknown>
-  return { body: { data: { draft_send_phases: has.draft_send_phases === true } } }
+  return { body: { data: { draft_send_phases: has.draft_send_phases === true, cold_follow_ups: has.cold_follow_ups === true } } }
 })

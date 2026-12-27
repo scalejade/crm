@@ -88,6 +88,53 @@ lists what to change when the pilot starts.
 5. **Record current contracts** and their invoices and payments. Check the total collected against the bank statement.
 6. **Run the pilot** in the [operator guide](./operator-guide.md) and review it before activating more searches.
 
+## Cold email follow-ups (upgrade 003)
+
+A separate, later release. It needs 001 and 002, and it stays off until step 7. Nothing here has been run on production.
+
+### Release, in this order
+
+1. `/pause` in Lark and back up the database. Rehearse steps 2 and 3 on the restored copy.
+2. Run [`supabase/upgrades/003-cold-follow-ups.sql`](../supabase/upgrades/003-cold-follow-ups.sql) in the SQL Editor. It is one transaction and safe to run
+   again. **If you ever run 001 or 002 again, run 003 after them**: they put back older versions of two functions.
+3. Check:
+
+   ```sql
+   SELECT crm.capabilities();                          -- {"cold_follow_ups": false, "draft_send_phases": true}
+   SELECT enabled, approver_key FROM crm.cold_settings; -- false
+   SELECT count(*) FROM crm.cold_threads;               -- 0: nobody was enrolled
+   ```
+
+4. Deploy the CRM, then the agent service with `COLD_FOLLOW_UPS_ENABLED=false`. Send `/resume`. Everything works as before.
+5. **Dry run** on a copy of the database, never on production:
+   - Point a test CRM and a test agent service with a test mailbox at the copy, and make every contact there fictional.
+   - Enter a calendar, switch the feature on, mark one draft to your own second address as cold, confirm it and approve it.
+   - Move the date with `UPDATE crm.cold_threads SET next_at = now() WHERE id = '…';` to see the follow-up, the review and archiving on one day.
+   - Answer one email normally and one with "no". Look at both threads.
+6. Work through [Before you switch cold email on](./operator-guide.md#before-you-switch-cold-email-on).
+7. In production: set `MAIL_ENABLED=true` and `COLD_FOLLOW_UPS_ENABLED=true` in the agent service and restart it. Then an admin chooses the approver and
+   presses **Switch on** in Settings → Cold email. Both switches are needed.
+8. Mark a few first emails as cold and look at them every day for the first two weeks. Start the pilot later, for one kind of buyer.
+
+Switching on adds nobody. Emails sent before it stay ordinary emails and get no follow-ups.
+
+### Switches
+
+| Switch | Off means |
+|---|---|
+| Settings → Cold email | Nothing is planned, drafted, approved or sent. Answers and opt-outs are still recorded. |
+| `COLD_FOLLOW_UPS_ENABLED` (agent service) | No follow-up is prepared. First emails are ordinary drafts. |
+| `/pause` in Lark | Approved emails wait |
+| Hold on a country's calendar | Nothing goes to that country |
+
+### Going back
+
+1. Press **Switch off** in Settings. This stops it at once, also for approved emails.
+2. Set `COLD_FOLLOW_UPS_ENABLED=false` and restart the agent service.
+3. Settle *Emails to check* in the Inbox. If you also go back to an older version of the CRM or the agent service, stop every open cold thread first. The older CRM
+   doesn't show them, and shows their drafts as ordinary ones.
+4. Keep the new tables and columns. They hold opt-outs, sent emails and the history of decisions.
+
 ## Going back
 
 Stop first, then go back:

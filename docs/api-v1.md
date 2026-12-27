@@ -104,11 +104,12 @@ These hold for UI edits too, not only API calls.
 | Create follow-up | `POST /follow-ups` | `{action, owner, due_at, time_zone, kind: outreach / reply / internal / reminder, deal_id / lead_id / contact_id, draft_id?}` |
 | List follow-ups | `GET /follow-ups?status=open&due_before=&owner=` | Answers "who needs a reply today?" |
 | Update follow-up | `PATCH /follow-ups/{id}` | `expected_version`. Reschedule, reassign or change status (`done` needs `completion_evidence`, while `paused` and `cancelled` need `status_reason`). |
-| Create draft | `POST /drafts` | `{owner, deal_id / lead_id, purpose, channel, recipients, subject, body, attachments, commercial_terms, follow_up_id?}` creates revision 1 |
+| Create draft | `POST /drafts` | `{owner, deal_id / lead_id, purpose, channel, recipients, subject, body, attachments, commercial_terms, follow_up_id?, rationale?, cold_outreach? / cold_thread_id?}` creates revision 1. The last three: see [Cold email follow-ups](#cold-email-follow-ups) |
+| Read draft | `GET /drafts/{id}` | The draft with its `current` revision |
 | Revise draft | `POST /drafts/{id}/revisions` | `revision` must equal `current_revision + 1` |
 | Confirm a manual send | `POST /drafts/{id}/sent` | Any admin (or the agent service with `X-Initiator: <that admin's team key>`, e.g. `admin`). `{revision, sent_at?, provider_account?, provider_message_id?}` |
 | Send email automatically | `POST /drafts/{id}/sent` with `phase` | See [Automated email](#automated-email) |
-| Supported features | `GET /capabilities` | `{data: {draft_send_phases: true}}`. A missing or false value, or `404`, means: do not try. |
+| Supported features | `GET /capabilities` | `{data: {draft_send_phases: true, cold_follow_ups: false}}`. A missing or false value, or `404`, means: do not try. |
 | Receive a website enquiry | `POST /intake/website` | See [Website enquiries](#website-enquiries) |
 | Create proposal | `POST /proposals` | New revision. Older unsent revisions are superseded. |
 | Confirm proposal submitted | `POST /proposals/{id}/sent` | Any admin (or `X-Initiator: <admin's team key>`). Needs an approved proposal. Moves the deal to Proposal sent. |
@@ -119,6 +120,7 @@ These hold for UI edits too, not only API calls.
 | Decide approval | `POST /approvals/{id}/decision` | `{decision: approved / changes_requested / rejected, revision, comment?, lark_user_id?}`. A repeated click returns the stored result. |
 | Ban or unban a login | `POST /admin/users/{id}/ban` | Admin signed in to the CRM only. `{banned: true / false}`. Banning blocks sign-in and removes the person's role. |
 | Set a person's Lark ID | `PUT /admin/members/{key}/lark` | Admin only, from the CRM. `{lark_user_id: "ou_…" or null}`. Lets that admin approve from Lark cards. |
+| Cold email follow-ups | `/cold-outreach…` | See [Cold email follow-ups](#cold-email-follow-ups) |
 | Deliver events | `POST /outbox/dispatch` | Service token. Call every minute from a scheduler. |
 
 ### Commercial classification (optional)
@@ -198,6 +200,34 @@ from the attempt's current state, not from a stored reply. An opt-out after `acc
 Set `CRM_REQUIRE_DRAFT_SEND_PHASES=true` once the agent service uses two steps. The CRM then refuses one-step confirmations from the
 service token. People can still confirm manual sends.
 
+### Cold email follow-ups
+
+The CRM decides if and when a silent cold email gets a follow-up. Everything is off until an admin switches it on, and nothing here
+sends: every email is a draft that one named approver approves and that goes out through [Automated email](#automated-email).
+
+| Route | Who | What it does |
+|---|---|---|
+| `GET /cold-outreach` | People | Settings, volume and every thread with its draft, last email and next step |
+| `POST /cold-outreach` | People, Raka | Marks an unsent draft, lead or deal as cold: `{segment, signal, signal_url, draft_id / lead_id / deal_id, contact_id?, country?, time_zone?, permitted_route?}`. The approver still confirms it. |
+| `POST /cold-outreach/{id}/actions` | See below | One decision on one thread |
+| `POST /cold-outreach/run` | Agent service | Archives and resumes what is due, and returns the follow-ups to prepare now. Safe to repeat. Answers `[]` while off. |
+| `POST /cold-outreach/mail` | Agent service, people | What a mailbox received: `{kind, provider_message_id, references?, address?, needs_thread?, occurred_at?, return_on?, cold_thread_id?}`. Ids and kinds only, never the text. |
+| `GET /cold-outreach/settings` | People | Switch, dates, calendars, open pilot |
+| `PATCH /cold-outreach/settings` | Admins | Exactly one of `settings`, `calendar` or `pilot` |
+
+- **Segments:** `bank_fintech`, `integrator_id`, `agency_overseas`, `startup_sme`, `public_institution` (needs `permitted_route`).
+- **Mail kinds:** `reply`, `opt_out`, `auto_reply` (`return_on` = first day back), `bounce`, `delivery_problem`, `complaint`. The answer is
+  `{matched: false}` or `{matched: true, new, cold_thread_id, status, reason_code, lead_id, deal_id, contact_id}`. The same kind and message id
+  again changes nothing. An opt-out suppresses the person at once. `needs_thread: true` matches by `references` only: use it for a plain "no".
+- **Actions:** `assess` and `skip` for the owner or the approver; `confirm`, `decline`, `postpone`, `resume`, `archive` and `reconsider` for the approver only;
+  `pause` and `stop` for any admin. People send `expected_version`.
+- **Drafts:** `cold_outreach: {segment, country?, time_zone?, signal, signal_url, permitted_route?}` on the first email, or `cold_thread_id` on the
+  follow-up that is due, never both. The CRM sets the subject and `in_reply_to` of a follow-up. `rationale: {signal, signal_url?, whats_new?, why_now?}` is for the approver.
+- **`425`** on *reserve* means approved, but not now (outside the recipient's working hours, or before the due date). `details` is the time to try again. Keep the approval.
+- Eligibility is checked when a step is planned, drafted, approved and reserved. If anything is unknown, the answer is no.
+
+Statuses: `proposed`, `active`, `paused`, `archived`, `stopped`. Steps: `first_email`, `day4`, `day10`, `archive`.
+
 ### Website enquiries
 
 `POST /intake/website` takes one enquiry from the website's server, with `Idempotency-Key: website:<submission_id>`.
@@ -221,7 +251,7 @@ service token. People can still confirm manual sends.
 ### Errors
 
 `{ "error": "message", "details": … }` with status `400` (bad JSON), `401` (bad or missing token),
-`403` (not allowed), `404`, `409` (version or revision conflict, or already decided), `422` (validation or rule violated), `429`
+`403` (not allowed), `404`, `409` (version or revision conflict, or already decided), `422` (validation or rule violated), `425` (approved, but not yet: `details` is the time to try again), `429`
 (too many enquiries) or `503` (website intake not configured).
 
 ## Integrations and agent tools
@@ -341,13 +371,15 @@ through `GET /deals/{id}/context`.
 Types: `tool_run.reserved`, `prospecting.requested`, `prospecting.reported`, `lead.created`, `deal.created`, `deal.stage_changed`, `deal.owner_changed`, `deal.closed`,
 `deal.handoff_ready`, `buyer.replied`, `contact.suppressed`, `follow_up.created`, `follow_up.updated`,
 `follow_up.overdue`, `draft.revised`, `draft.sent`, `proposal.sent`, `approval.requested`,
-`approval.decided`, `duplicate.resolved`.
+`approval.decided`, `duplicate.resolved`, `cold_outreach.updated`.
 
 `follow_up.overdue` comes from `crm.escalate_overdue_follow_ups()`, which pg_cron runs every 15 minutes
 with no model involved. It carries `escalate_to: "nadia"`.
 
 `lead.created` carries `source_type`, `source_name`, `owner` and `contact_suppressed`, so a receiver can tell whether an agent may
 reply. `deal.handoff_ready` is written once per deal, even if the deal is reopened and won again.
+
+`cold_outreach.updated` carries `cold_thread_id`, `status`, `step` and `reason_code`. Cancel open work for the thread unless the status is `active` or `proposed`.
 
 ## Setup
 

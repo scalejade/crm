@@ -6,16 +6,18 @@ import { useSearchParams } from 'next/navigation'
 import { useLoad, type Row } from '@/lib/crm-db'
 import { loadInbox } from '@/lib/inbox-data'
 import { INTERACTION_CHANNELS } from '@/lib/commercial'
+import { COLD_STEPS, coldViews, type ColdRow } from '@/lib/cold-outreach'
 import { useIsAdmin, useMemberKey } from '@/lib/role-context'
-import { Spinner } from '@/components/crm/ui'
+import { FormDialog, Spinner, type FormSpec } from '@/components/crm/ui'
+import { ColdList, ColdPage, Rationale, designationForm } from '@/components/crm/cold-outreach'
+import { DecisionButtons } from '@/components/crm/decision-buttons'
 import { callV1 } from '@/lib/v1-client'
 import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/textarea'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import {
-  Loader2, CheckCircle2, XCircle, MessageSquareWarning, Send, AlarmClock,
-  MessageCircle, PauseCircle, CalendarClock, Copy, RefreshCw,
+  Loader2, CheckCircle2, MessageSquareWarning, Send, AlarmClock,
+  MailQuestion, MessageCircle, PauseCircle, CalendarClock, Copy, RefreshCw,
 } from 'lucide-react'
 
 const TZ = 'Asia/Jakarta'
@@ -31,15 +33,16 @@ function recordLink(r: Row) {
   return null
 }
 
-function Section({ id, title, icon: Icon, count, tone, children }: {
-  id?: string; title: string; icon: React.ElementType; count: number; tone: string; children: React.ReactNode
+function Section({ id, title, icon: Icon, count, tone, action, children }: {
+  id?: string; title: string; icon: React.ElementType; count: number; tone: string; action?: React.ReactNode; children: React.ReactNode
 }) {
   return (
     <section id={id} className="bg-zinc-900 border border-zinc-800 rounded-xl scroll-mt-20">
       <header className="flex items-center gap-2 px-4 py-3 border-b border-zinc-800">
         <Icon className={cn('w-4 h-4', tone)} />
         <h2 className="text-sm font-semibold text-zinc-100">{title}</h2>
-        <span className="ml-auto text-xs text-zinc-500 bg-zinc-800 rounded-full px-2 py-0.5">{count}</span>
+        <span className="ml-auto">{action}</span>
+        <span className="text-xs text-zinc-500 bg-zinc-800 rounded-full px-2 py-0.5">{count}</span>
       </header>
       <div className="divide-y divide-zinc-800">
         {count === 0 ? <p className="px-4 py-4 text-xs text-zinc-600">Nothing here.</p> : children}
@@ -98,38 +101,6 @@ function RevisionChanges({ rev, prev }: { rev?: Row; prev?: Row }) {
   )
 }
 
-function DecisionButtons({ approval, onDone, approveLabel }: { approval: Row; onDone: () => void; approveLabel: string }) {
-  const [comment, setComment] = useState('')
-  const [busy, setBusy] = useState<string | null>(null)
-  const decide = async (decision: 'approved' | 'changes_requested' | 'rejected') => {
-    if (decision !== 'approved' && !comment.trim()) { toast.error('Add a comment so the owner knows what to change'); return }
-    setBusy(decision)
-    try {
-      await callV1(`/approvals/${approval.id}/decision`, { decision, revision: approval.revision, comment: comment.trim() || undefined })
-      toast.success(decision === 'approved' ? 'Approved — ready for you to send' : 'Decision recorded')
-      onDone()
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setBusy(null)
-    }
-  }
-  return (
-    <>
-      <Textarea value={comment} onChange={e => setComment(e.target.value)} placeholder="Comment (required to request changes or reject)" rows={2} />
-      <div className="flex gap-2">
-        <Button size="sm" onClick={() => decide('approved')} disabled={!!busy}>
-          {busy === 'approved' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />} {approveLabel}
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => decide('changes_requested')} disabled={!!busy}>Request changes</Button>
-        <Button size="sm" variant="ghost" onClick={() => decide('rejected')} disabled={!!busy}>
-          <XCircle className="w-3.5 h-3.5" /> Reject
-        </Button>
-      </div>
-    </>
-  )
-}
-
 function ProposalApprovalCard({ approval, onDone }: { approval: Row; onDone: () => void }) {
   const p = approval.proposals
   return (
@@ -144,7 +115,7 @@ function ProposalApprovalCard({ approval, onDone }: { approval: Row; onDone: () 
         {p?.exclusions?.length > 0 && <p className="text-zinc-500">Exclusions: {p.exclusions.join('; ')}</p>}
         {p?.document_url && <a href={p.document_url} target="_blank" rel="noreferrer" className="text-indigo-400 underline">Open document</a>}
       </div>
-      <DecisionButtons approval={approval} onDone={onDone} approveLabel="Approve proposal" />
+      <DecisionButtons approval={approval as { id: string; revision: number }} onDone={onDone} approveLabel="Approve proposal" />
     </Item>
   )
 }
@@ -182,7 +153,8 @@ function DuplicateCard({ review, records, onDone }: { review: Row; records: Reco
   )
 }
 
-function ApprovalCard({ approval, onDone }: { approval: Row; onDone: () => void }) {
+function ApprovalCard({ approval, onDone, coldOn, cold }: { approval: Row; onDone: () => void; coldOn: boolean; cold?: ColdRow }) {
+  const [form, setForm] = useState<FormSpec | null>(null)
   const draft = approval.sales_drafts
   const rev = draft?.sales_draft_revisions?.find((r: Row) => r.revision === approval.revision)
   const prev = draft?.sales_draft_revisions?.find((r: Row) => r.revision === approval.revision - 1)
@@ -192,11 +164,11 @@ function ApprovalCard({ approval, onDone }: { approval: Row; onDone: () => void 
     <Item
       title={draft?.purpose ?? 'Draft for approval'}
       meta={`Revision ${approval.revision} · ${rev?.channel ?? ''} · owner ${draft?.owner} · requested by ${approval.requested_by} ${when(approval.requested_at)}`}
-      link={recordLink({ deal_id: draft?.deal_id, deals: draft?.deals })}
+      link={cold ? { href: '/dashboard/inbox?view=cold', label: `Cold email · ${COLD_STEPS[draft.cold_step as keyof typeof COLD_STEPS] ?? 'thread'}` } : recordLink({ deal_id: draft?.deal_id, deals: draft?.deals })}
     >
       {rev && (
         <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-xs space-y-1">
-          <p className="text-zinc-400">To: {rev.recipients.map((r: Row) => r.address ?? r.name ?? r.contact_id).join(', ')}</p>
+          <p className="text-zinc-400">To: {rev.recipients.map((r: Row) => r.address ?? r.name ?? cold?.contact_email ?? r.contact_id).join(', ')}{cold?.company_name && ` · ${cold.company_name}`}</p>
           {rev.subject && <p className="text-zinc-300 font-medium">{rev.subject}</p>}
           <p className="text-zinc-300 whitespace-pre-wrap max-h-48 overflow-y-auto">{rev.body}</p>
           {terms && (
@@ -208,7 +180,13 @@ function ApprovalCard({ approval, onDone }: { approval: Row; onDone: () => void 
         </div>
       )}
       <RevisionChanges rev={rev} prev={prev} />
-      <DecisionButtons approval={approval} onDone={onDone} approveLabel="Approve draft" />
+      {draft?.cold_thread_id && rev && <Rationale value={rev.cold_rationale} />}
+      <DecisionButtons approval={approval as { id: string; revision: number }} onDone={onDone} approveLabel="Approve draft"
+        approved={draft?.cold_thread_id ? 'Approved. It goes out in the recipient\'s working hours.' : undefined} />
+      {coldOn && !draft?.cold_thread_id && draft?.owner === 'raka' && rev?.channel === 'email' && (
+        <button className="text-xs text-indigo-400 hover:underline" onClick={() => setForm(designationForm(draft))}>This is a first cold email: plan its follow-ups</button>
+      )}
+      <FormDialog spec={form} onClose={() => setForm(null)} onDone={onDone} />
     </Item>
   )
 }
@@ -324,6 +302,7 @@ function InboxView() {
 
   if (error && !all) return <p className="p-6 text-sm text-red-400">The inbox could not be loaded: {error}</p>
   if (!all) return <Spinner />
+  if (params.get('view') === 'cold') return <ColdPage data={all.cold} onChange={load} />
 
   // Approvals, sends and duplicates are always the admin's. Everything else follows its owner.
   const own = (owner: string | null | undefined) => !mine || owner === me
@@ -336,7 +315,10 @@ function InboxView() {
     needsNextStep: all.needsNextStep.filter(d => own(d.owner)),
   }
   const dupeRecords = all.dupeRecords
-  const total = data.approvals.length + data.propApprovals.length + data.sendChecks.length + data.ready.length + data.readyProps.length +
+  // Drafts waiting for approval are already under Decisions.
+  const cold = admin((all.cold?.threads ?? []).filter(t => coldViews(t).includes('today') && t.draft?.status !== 'pending_approval'))
+  const showCold = !!all.cold && (all.cold.settings.enabled || all.cold.threads.length > 0)
+  const total = cold.length + data.approvals.length + data.propApprovals.length + data.sendChecks.length + data.ready.length + data.readyProps.length +
     data.overdue.length + data.unanswered.length + data.enquiries.length
 
   return (
@@ -360,13 +342,20 @@ function InboxView() {
       </div>
 
       <Section id="decisions" title="Decisions" icon={CheckCircle2} tone="text-indigo-400" count={data.approvals.length + data.propApprovals.length}>
-        {data.approvals.map(a => <ApprovalCard key={a.id} approval={a} onDone={load} />)}
+        {data.approvals.map(a => <ApprovalCard key={a.id} approval={a} onDone={load} coldOn={!!all.cold?.settings.enabled} cold={all.cold?.threads.find(t => t.id === a.sales_drafts?.cold_thread_id)} />)}
         {data.propApprovals.map(a => <ProposalApprovalCard key={a.id} approval={a} onDone={load} />)}
       </Section>
 
       {data.sendChecks.length > 0 && (
         <Section id="send-checks" title="Emails to check" icon={MessageSquareWarning} tone="text-amber-400" count={data.sendChecks.length}>
           {data.sendChecks.map(a => <SendCheck key={a.id} attempt={a} onDone={load} />)}
+        </Section>
+      )}
+
+      {showCold && (
+        <Section id="cold" title="Cold email to review" icon={MailQuestion} tone="text-cyan-400" count={cold.length}
+          action={<Link href="/dashboard/inbox?view=cold" className="text-xs text-indigo-400 hover:underline">All cold email →</Link>}>
+          <ColdList rows={cold} onChange={load} />
         </Section>
       )}
 

@@ -20,7 +20,8 @@
         "status": 200,
         "body": {
           "data": {
-            "draft_send_phases": true
+            "draft_send_phases": true,
+            "cold_follow_ups": false
           }
         }
       }
@@ -1388,6 +1389,485 @@
         "body": {
           "error": "<any>",
           "...": "…"
+        }
+      }
+    },
+    {
+      "id": "cold-run-off",
+      "description": "Cold email follow-ups are off until an admin switches them on. Off means no work.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/cold-outreach/run/",
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": []
+        }
+      }
+    },
+    {
+      "id": "cold-calendar",
+      "description": "A country is written to only inside its complete working calendar. Fictional dates.",
+      "request": {
+        "auth": "human",
+        "method": "PATCH",
+        "path": "/cold-outreach/settings/",
+        "body": {
+          "calendar": {
+            "country": "SG",
+            "weekend": [
+              6,
+              7
+            ],
+            "covered_from": "2026-01-01",
+            "covered_through": "2036-12-31",
+            "holidays": [
+              {
+                "day": "2027-01-01",
+                "name": "New Year"
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "country": "SG",
+            "...": "…"
+          }
+        }
+      }
+    },
+    {
+      "id": "cold-on",
+      "description": "The switch. Only an admin has it.",
+      "request": {
+        "auth": "human",
+        "method": "PATCH",
+        "path": "/cold-outreach/settings/",
+        "body": {
+          "settings": {
+            "enabled": true
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "enabled": true,
+            "...": "…"
+          }
+        }
+      }
+    },
+    {
+      "id": "cold-on-agent",
+      "description": "An agent cannot change the settings.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "PATCH",
+        "path": "/cold-outreach/settings/",
+        "body": {
+          "settings": {
+            "enabled": true
+          }
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "Not allowed for this caller"
+        }
+      }
+    },
+    {
+      "id": "cold-capabilities",
+      "description": "The capability follows the switch.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "GET",
+        "path": "/capabilities/"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "draft_send_phases": true,
+            "cold_follow_ups": true
+          }
+        }
+      }
+    },
+    {
+      "id": "cold-lead",
+      "description": "A lead nobody has written to yet.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/leads/",
+        "idempotency_key": "T-20-a1-i0",
+        "body": {
+          "title": "Sample Studio: Order API integration",
+          "source_type": "discovery",
+          "source_name": "studio.example",
+          "source_url": "https://studio.example/news",
+          "source_published_at": "2026-12-01T00:00:00Z",
+          "project": "Order API integration",
+          "geography": "Singapore, remote",
+          "company": {
+            "name": "Sample Studio",
+            "domain": "studio.example",
+            "country": "SG",
+            "industry": "Software agency"
+          },
+          "contact": {
+            "name": "Ben Sample",
+            "email": "ben@studio.example",
+            "title": "Delivery Director"
+          },
+          "vendor_intent": "none",
+          "buyer_type": "agency_integrator",
+          "market_country": "SG",
+          "market_time_zone": "Asia/Singapore",
+          "service": "data_integration",
+          "secondary_capabilities": [
+            "cloud_infrastructure"
+          ],
+          "engagement_type": "subcontracted",
+          "acquisition_channel": "outbound",
+          "commercial_brief": {
+            "work_package": "Connect two order APIs",
+            "open_questions": "Sandbox access"
+          },
+          "buying_signals": [
+            "Published a webhook release"
+          ],
+          "inferred_needs": [
+            "Order data in one place"
+          ],
+          "recommended_action": "Write a first email",
+          "decision": "pursue",
+          "decision_reason": "Specific, small and remote",
+          "unknowns": [
+            "Payment terms"
+          ],
+          "agent_objective_ref": "O-7",
+          "evidence": [
+            {
+              "kind": "vendor_request",
+              "strength": "strong",
+              "url": "https://studio.example/news",
+              "excerpt": "Looking for a partner to integrate two order APIs. Budget US$500.",
+              "published_at": "2026-12-01T00:00:00Z"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "data": {
+            "id": "<uuid>",
+            "...": "…"
+          },
+          "...": "…"
+        }
+      },
+      "save": {
+        "cold_lead_id": "data.id"
+      }
+    },
+    {
+      "id": "cold-lead-get",
+      "description": "Its contact.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "GET",
+        "path": "/leads/{{cold_lead_id}}/"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "id": "{{cold_lead_id}}",
+            "contact": {
+              "id": "<uuid>",
+              "...": "…"
+            },
+            "...": "…"
+          }
+        }
+      },
+      "save": {
+        "cold_contact_id": "data.contact.id"
+      }
+    },
+    {
+      "id": "cold-first-draft",
+      "description": "The first email of a cold approach. The approver confirms the approach before the draft can be approved. `rationale` is for the approver and is never part of the email.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/drafts/",
+        "idempotency_key": "T-21-a1-i0",
+        "body": {
+          "owner": "raka",
+          "lead_id": "{{cold_lead_id}}",
+          "purpose": "First cold email",
+          "channel": "email",
+          "recipients": [
+            {
+              "contact_id": "{{cold_contact_id}}"
+            }
+          ],
+          "subject": "Your webhook release",
+          "body": "Hello Ben, …",
+          "rationale": {
+            "signal": "Published a webhook release",
+            "signal_url": "https://studio.example/news",
+            "whats_new": "First email",
+            "why_now": "The release is new"
+          },
+          "cold_outreach": {
+            "segment": "agency_overseas",
+            "country": "SG",
+            "time_zone": "Asia/Singapore",
+            "signal": "Published a webhook release",
+            "signal_url": "https://studio.example/news"
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "data": {
+            "id": "<uuid>",
+            "status": "draft",
+            "current_revision": 1,
+            "cold_thread_id": "<uuid>",
+            "cold_step": "first_email",
+            "current": {
+              "revision": 1,
+              "in_reply_to": null,
+              "cold_rationale": {
+                "signal": "Published a webhook release",
+                "signal_url": "https://studio.example/news",
+                "whats_new": "First email",
+                "why_now": "The release is new"
+              },
+              "...": "…"
+            },
+            "...": "…"
+          }
+        }
+      },
+      "save": {
+        "cold_draft_id": "data.id",
+        "cold_thread_id": "data.cold_thread_id"
+      }
+    },
+    {
+      "id": "cold-draft-get",
+      "description": "A draft with its current revision.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "GET",
+        "path": "/drafts/{{cold_draft_id}}/"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "id": "{{cold_draft_id}}",
+            "status": "draft",
+            "current_revision": 1,
+            "cold_thread_id": "{{cold_thread_id}}",
+            "current": {
+              "revision": 1,
+              "subject": "Your webhook release",
+              "...": "…"
+            },
+            "...": "…"
+          }
+        }
+      }
+    },
+    {
+      "id": "cold-confirm-agent",
+      "description": "Only the named approver confirms an approach.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/cold-outreach/{{cold_thread_id}}/actions/",
+        "idempotency_key": "T-22-a1-i0",
+        "body": {
+          "action": "confirm",
+          "country": "SG",
+          "time_zone": "Asia/Singapore"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "raka may not do this"
+        }
+      }
+    },
+    {
+      "id": "cold-assess-early",
+      "description": "A review is accepted only when it is due.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/cold-outreach/{{cold_thread_id}}/actions/",
+        "idempotency_key": "T-23-a1-i0",
+        "body": {
+          "action": "assess",
+          "signal_holds": true,
+          "useful": true,
+          "reason": "One sandbox endpoint",
+          "new_angle": "A first deliverable",
+          "offer": "One endpoint with tests"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "the second follow-up is not up for review"
+        }
+      }
+    },
+    {
+      "id": "cold-mail-unmatched",
+      "description": "Mail that belongs to no cold thread changes nothing.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/cold-outreach/mail/",
+        "body": {
+          "kind": "reply",
+          "provider_message_id": "<unknown-1@studio.example>",
+          "references": [
+            "<never-sent@example.test>"
+          ],
+          "address": "nobody@studio.example",
+          "occurred_at": "2026-12-03T03:00:00Z"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "matched": false
+          }
+        }
+      }
+    },
+    {
+      "id": "cold-mail-unknown-kind",
+      "description": "Only the published kinds.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/cold-outreach/mail/",
+        "body": {
+          "kind": "opened",
+          "provider_message_id": "<open-1@studio.example>"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "kind must be one of reply, opt_out, auto_reply, bounce, delivery_problem, complaint"
+        }
+      }
+    },
+    {
+      "id": "cold-mail-opt-out",
+      "description": "An opt-out ends the approach and suppresses the person at once. Ids and kinds only, never the text.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/cold-outreach/mail/",
+        "body": {
+          "kind": "opt_out",
+          "provider_message_id": "<no-1@studio.example>",
+          "address": "ben@studio.example",
+          "occurred_at": "2026-12-03T03:00:00Z"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "matched": true,
+            "new": true,
+            "cold_thread_id": "{{cold_thread_id}}",
+            "status": "stopped",
+            "reason_code": "opt_out",
+            "lead_id": "{{cold_lead_id}}",
+            "deal_id": null,
+            "contact_id": "{{cold_contact_id}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "cold-mail-opt-out-again",
+      "description": "The same message again changes nothing.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/cold-outreach/mail/",
+        "body": {
+          "kind": "opt_out",
+          "provider_message_id": "<no-1@studio.example>",
+          "address": "ben@studio.example",
+          "occurred_at": "2026-12-03T03:00:00Z"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "matched": true,
+            "new": false,
+            "cold_thread_id": "{{cold_thread_id}}",
+            "status": "stopped",
+            "reason_code": "opt_out",
+            "lead_id": "{{cold_lead_id}}",
+            "deal_id": null,
+            "contact_id": "{{cold_contact_id}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "cold-off",
+      "description": "Switched off again.",
+      "request": {
+        "auth": "human",
+        "method": "PATCH",
+        "path": "/cold-outreach/settings/",
+        "body": {
+          "settings": {
+            "enabled": false
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "enabled": false,
+            "...": "…"
+          }
         }
       }
     }

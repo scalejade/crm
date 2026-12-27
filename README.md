@@ -26,7 +26,7 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
 - [Rollout](docs/rollout-2027.md): backup, database upgrade, deployment and going back
 - [Agent API](docs/api-v1.md)
 
-A new database runs `supabase/setup.sql`. An existing one runs the files in `supabase/upgrades/` in number order.
+A new database runs `supabase/setup.sql`. An existing one runs the files in `supabase/upgrades/` in number order. After running 001 or 002 again, run 003 again too.
 
 ## Tests
 

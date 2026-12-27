@@ -1,7 +1,11 @@
-import { authenticate, audit, db, dbError, readJson, requireFields, route, ApiError } from '@/lib/api-v1'
-import { validateRevision } from '@/lib/drafts'
+import { authenticate, audit, db, dbError, pick, readJson, requireFields, route, ApiError } from '@/lib/api-v1'
+import { COLD_FIELDS, validateRevision } from '@/lib/drafts'
 
-/** Create a draft with its first revision. Drafts are never sent by the CRM; the admin sends manually. */
+/**
+ * Create a draft with its first revision. Drafts are never sent by the CRM; the admin sends manually.
+ * `cold_outreach` marks it as the first email of a cold approach; `cold_thread_id` as the follow-up
+ * that is due in one. The database checks both.
+ */
 export const POST = route('drafts.create', async (req) => {
   const caller = await authenticate(req)
   if (caller.kind === 'lark') throw new ApiError(403, 'Not allowed for this caller')
@@ -11,9 +15,21 @@ export const POST = route('drafts.create', async (req) => {
   const revision = validateRevision(body)
 
   const client = db()
+  let coldThread = body.cold_thread_id as string | undefined
+  if (body.cold_outreach) {
+    if (coldThread) throw new ApiError(422, 'Send cold_outreach for a first email or cold_thread_id for a follow-up, not both')
+    const first = (revision.recipients as { contact_id?: string; address?: string }[])[0]
+    // Proposing twice returns the same record, so a retry after a failed draft adds nothing.
+    const { data: t, error } = await client.rpc('propose_cold_outreach', {
+      p: { contact_id: first.contact_id, address: first.address, ...pick(body.cold_outreach as Record<string, unknown>, COLD_FIELDS), draft_id: undefined, lead_id: body.lead_id, deal_id: body.deal_id },
+      p_actor: caller.actor,
+    })
+    if (error) throw dbError(error)
+    coldThread = (t as unknown as { id: string }).id
+  }
   const { data: draft, error } = await client.from('sales_drafts').insert({
     user_id: caller.userId, deal_id: body.deal_id ?? null, lead_id: body.lead_id ?? null,
-    owner: body.owner, purpose: body.purpose ?? null,
+    owner: body.owner, purpose: body.purpose ?? null, ...(coldThread && { cold_thread_id: coldThread }),
   }).select().single()
   if (error) throw dbError(error)
 

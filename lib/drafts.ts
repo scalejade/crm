@@ -1,4 +1,8 @@
 import { ApiError } from '@/lib/api-v1'
+import { coldRationale } from '@/lib/cold-outreach'
+
+/** What describes a cold approach, in POST /cold-outreach/ and in `cold_outreach` of a new draft. */
+export const COLD_FIELDS = ['draft_id', 'lead_id', 'deal_id', 'contact_id', 'address', 'segment', 'country', 'time_zone', 'signal', 'signal_url', 'permitted_route'] as const
 
 const CHANNELS = ['email', 'whatsapp', 'linkedin', 'marketplace', 'other']
 
@@ -25,8 +29,12 @@ export function validateRevision(body: Record<string, unknown>) {
       throw new ApiError(422, 'commercial_terms.currency must be an ISO 4217 code')
     }
   }
+  const cold_rationale = coldRationale(body.rationale)
+  if (typeof cold_rationale === 'string') throw new ApiError(422, cold_rationale)
   return {
     channel, recipients, subject: (subject as string) ?? null, body: text,
     attachments: attachments ?? [], commercial_terms: commercial_terms ?? null, change_note: (change_note as string) ?? null,
+    // Only sent when given: a CRM without upgrade 003 does not have the column.
+    ...(cold_rationale && { cold_rationale }),
   }
 }

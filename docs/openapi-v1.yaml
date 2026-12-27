@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ScaleJade CRM integration API
-  version: 1.2.0
+  version: 1.3.0
   description: >
     Contract between scalejade-crm and scalejade-agents. See docs/api-v1.md for rules,
     authentication and events. Bump `version` on any breaking change and verify
@@ -198,6 +198,59 @@ components:
             delivery_date: { type: string, format: date }
             scope: { type: string }
         change_note: { type: string }
+        rationale: { $ref: '#/components/schemas/ColdRationale' }
+    ColdRationale:
+      type: object
+      description: For the approver. Never part of the message.
+      required: [signal]
+      properties:
+        signal: { type: string, maxLength: 1000 }
+        signal_url: { type: string }
+        whats_new: { type: string, maxLength: 1000 }
+        why_now: { type: string, maxLength: 1000 }
+    ColdOutreachInput:
+      type: object
+      required: [segment, signal, signal_url]
+      properties:
+        segment: { type: string, enum: [bank_fintech, integrator_id, agency_overseas, startup_sme, public_institution] }
+        country: { type: string, description: ISO 3166-1 alpha-2 code of where the recipient works }
+        time_zone: { type: string, description: IANA name }
+        signal: { type: string }
+        signal_url: { type: string }
+        permitted_route: { type: string, description: Required before a public institution can be confirmed }
+    ColdThread:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [proposed, active, paused, archived, stopped] }
+        next_step: { type: [string, 'null'], enum: [first_email, day4, day10, archive, null] }
+        next_at: { type: [string, 'null'], format: date-time }
+        reason_code: { type: [string, 'null'] }
+        accepted_count: { type: integer, maximum: 3 }
+        version: { type: integer }
+    ColdWork:
+      type: object
+      description: One follow-up to prepare now
+      properties:
+        cold_thread_id: { type: string, format: uuid }
+        step: { type: string, enum: [day4, day10] }
+        phase: { type: string, enum: [assess, draft] }
+        owner: { type: string }
+        in_reply_to: { type: string }
+        contact: { type: object }
+        emails: { type: array, items: { type: object }, description: The accepted emails of this thread }
+    ColdMail:
+      type: object
+      required: [kind, provider_message_id]
+      properties:
+        kind: { type: string, enum: [reply, opt_out, auto_reply, bounce, delivery_problem, complaint] }
+        provider_message_id: { type: string }
+        references: { type: array, maxItems: 100, items: { type: string } }
+        address: { type: string }
+        needs_thread: { type: boolean, description: Match by references only }
+        occurred_at: { type: string, format: date-time }
+        return_on: { type: string, format: date, description: First day back, for auto_reply }
+        cold_thread_id: { type: string, format: uuid, description: For a person who records it by hand }
     AssessmentItem:
       type: object
       required: [statement, basis]
@@ -214,7 +267,8 @@ components:
           type: string
           enum: [lead.created, deal.created, deal.stage_changed, deal.owner_changed, deal.closed, buyer.replied,
                  deal.handoff_ready, contact.suppressed, follow_up.created, follow_up.updated, follow_up.overdue,
-                 draft.revised, draft.sent, proposal.sent, approval.requested, approval.decided, duplicate.resolved]
+                 draft.revised, draft.sent, proposal.sent, approval.requested, approval.decided, duplicate.resolved,
+                 cold_outreach.updated]
         schema_version: { type: integer, const: 1 }
         occurred_at: { type: string, format: date-time }
         deal_id: { type: [string, 'null'], format: uuid }
@@ -278,7 +332,7 @@ paths:
           description: Features
           content:
             application/json:
-              schema: { type: object, properties: { data: { type: object, properties: { draft_send_phases: { type: boolean } } } } }
+              schema: { type: object, properties: { data: { type: object, properties: { draft_send_phases: { type: boolean }, cold_follow_ups: { type: boolean, description: Follows the switch in Settings } } } } }
         default: { $ref: '#/components/responses/Error' }
 
   /intake/website:
@@ -673,8 +727,144 @@ paths:
                     lead_id: { type: string, format: uuid }
                     purpose: { type: string }
                     follow_up_id: { type: string, format: uuid }
+                    cold_outreach: { $ref: '#/components/schemas/ColdOutreachInput' }
+                    cold_thread_id: { type: string, format: uuid, description: The cold thread whose follow-up is due. Not together with cold_outreach. }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /drafts/{id}:
+    get:
+      summary: A draft with its current revision
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: Draft, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /cold-outreach:
+    get:
+      summary: Every cold email thread, for people
+      responses:
+        '200': { description: 'Settings, open pilot, volume and threads', content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      summary: Mark an unsent first email as cold. The approver confirms it.
+      parameters: [{ $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/ColdOutreachInput' }
+                - type: object
+                  properties:
+                    draft_id: { type: string, format: uuid }
+                    lead_id: { type: string, format: uuid }
+                    deal_id: { type: string, format: uuid }
+                    contact_id: { type: string, format: uuid }
+      responses:
+        '201': { description: Proposed, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/ColdThread' } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /cold-outreach/{id}/actions:
+    post:
+      summary: One decision on one cold thread
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [confirm, decline, assess, skip, postpone, pause, resume, archive, stop, reconsider] }
+                expected_version: { type: integer, description: Required for people }
+                reason: { type: string }
+                until: { type: string, format: date, description: postpone }
+                country: { type: string }
+                time_zone: { type: string }
+                segment: { type: string }
+                permitted_route: { type: string }
+                not_a_reply: { type: boolean, description: resume after a recorded message that was automatic }
+                signal_holds: { type: boolean, description: assess }
+                useful: { type: boolean, description: assess }
+                new_angle: { type: string }
+                offer: { type: string }
+                signal: { type: string, description: reconsider }
+                signal_url: { type: string }
+                published_on: { type: string, format: date }
+      responses:
+        '200': { description: The thread, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/ColdThread' } } } } } }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /cold-outreach/run:
+    post:
+      summary: Archive and resume what is due, and list the follow-ups to prepare now
+      description: Safe to repeat. Never sends. Answers an empty list while the feature is off.
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: Work, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/ColdWork' } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /cold-outreach/mail:
+    post:
+      summary: Report mail about a cold thread, with ids and kinds only
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ColdMail' } } } }
+      responses:
+        '200': { description: 'matched false, or the thread and whether the message was new', content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /cold-outreach/settings:
+    get:
+      summary: Switch, dates, calendars and the open pilot
+      responses:
+        '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      summary: Change exactly one of settings, calendar or pilot (admins)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              maxProperties: 1
+              properties:
+                settings:
+                  type: object
+                  properties:
+                    enabled: { type: boolean }
+                    approver_key: { type: string }
+                    first_review: { type: integer }
+                    second_review: { type: integer }
+                    second_gap: { type: integer, minimum: 6 }
+                    archive_after: { type: integer }
+                    archive_gap: { type: integer, minimum: 5 }
+                    reconsider_after: { type: integer }
+                    observe_days: { type: integer }
+                    max_emails: { type: integer, maximum: 3 }
+                    send_from: { type: string }
+                    send_until: { type: string }
+                calendar:
+                  type: object
+                  required: [country, covered_from, covered_through]
+                  properties:
+                    country: { type: string }
+                    weekend: { type: array, items: { type: integer, minimum: 1, maximum: 7 } }
+                    covered_from: { type: string, format: date }
+                    covered_through: { type: string, format: date }
+                    hold_reason: { type: string }
+                    holidays: { type: array, description: Replaces the list of this country, items: { type: object, properties: { day: { type: string, format: date }, name: { type: string } } } }
+                pilot:
+                  type: object
+                  properties: { segment: { type: [string, 'null'], description: null ends the open pilot } }
+      responses:
+        '200': { description: The changed part, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
         default: { $ref: '#/components/responses/Error' }
 
   /drafts/{id}/revisions:
@@ -725,6 +915,7 @@ paths:
         '200':
           description: The draft (without phase) or the attempt (with phase)
           content: { application/json: { schema: { type: object, properties: { data: { oneOf: [{ $ref: '#/components/schemas/SendAttempt' }, { type: object }] } } } } }
+        '425': { description: 'Cold email: approved, but not now. details is the time to try again. Keep the approval.' }
         '409': { description: 'Another attempt is open, or this one already ended differently' }
         '422': { description: 'Refused: not approved, older revision, opted out, or the attempt does not match' }
         default: { $ref: '#/components/responses/Error' }

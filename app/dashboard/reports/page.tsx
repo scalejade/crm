@@ -11,6 +11,7 @@ import {
 import { useIsAdmin } from '@/lib/role-context'
 import { Empty, Labeled, Money, Panel, Spinner } from '@/components/crm/ui'
 import { optionsOf } from '@/components/crm/classification'
+import { PilotReport } from '@/components/crm/cold-settings'
 import { Select } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
@@ -248,6 +249,7 @@ function ReportsView() {
       <Funnel from={from} groupBy={groupBy} cutoff={cutoff} />
       {isAdmin && <Efficiency from={from} groupBy={groupBy} />}
       <Losses from={from} />
+      <PilotReport />
     </div>
   )
 }
