@@ -1427,6 +1427,7 @@ BEGIN
          first_review = s.first_review, second_review = s.second_review, archive_after = s.archive_after, reconsider_after = s.reconsider_after,
          observe_days = s.observe_days, second_gap = s.second_gap, archive_gap = s.archive_gap, max_emails = s.max_emails,
          send_from = s.send_from, send_until = s.send_until, version = b.version + 1, updated_by = p_actor, updated_at = now()
+   WHERE id = b.id  -- Supabase rejects an UPDATE without WHERE
   RETURNING * INTO s;
   INSERT INTO crm.audit_log (actor, entity, entity_id, action, changes)
   VALUES (p_actor, 'cold_settings', 'settings', 'update', jsonb_build_object('before', to_jsonb(b), 'after', to_jsonb(s)));

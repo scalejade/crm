@@ -110,3 +110,22 @@ test('the upgrade keeps existing deals, versions and amounts, and flags ambiguou
   await pg.exec(`UPDATE crm.deals SET value = NULL WHERE title = 'Zero'`)
   assert.deepEqual(await zero(), { value: null, value_review: false })
 })
+
+// Supabase loads `safeupdate` for API connections: an UPDATE or DELETE without its own WHERE fails there, also inside
+// a function, and PGlite does not. This reads the SQL instead.
+test('every UPDATE and DELETE has a WHERE of its own', () => {
+  const unfiltered = sql => {
+    const text = sql.replace(/--[^\n]*/g, '')
+    return [...text.matchAll(/\b(?:UPDATE\s+(?:ONLY\s+)?[\w.]+(?:\s+(?:AS\s+)?\w+)?\s+SET|DELETE\s+FROM)\b/gi)].flatMap(m => {
+      let depth = 0, own = ''
+      for (let i = m.index; i < text.length; i++) {
+        if (text[i] === '(') depth++
+        else if (text[i] === ')') { if (--depth < 0) break }
+        else if (depth === 0) { if (text[i] === ';') break; own += text[i] }
+      }
+      return /\bWHERE\b/i.test(own) ? [] : [own.replace(/\s+/g, ' ').slice(0, 100)]
+    })
+  }
+  assert.equal(unfiltered('UPDATE crm.x SET a = (SELECT 1 FROM y WHERE z); DELETE FROM crm.x;').length, 2)
+  for (const f of ['setup.sql', UPGRADE, UPGRADE_2, UPGRADE_3]) assert.deepEqual(unfiltered(sqlFile(f)), [], f)
+})
