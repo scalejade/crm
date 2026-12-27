@@ -100,6 +100,15 @@ the visitor chose and wrote, their budget in their own words, and the page they 
 
 Turning a lead into a deal is your decision. The agents can recommend it, but only a signed-in person can do it.
 
+### Emails the agents send
+
+When you approve an email that an agent wrote, the agent service sends it from that agent's address, normally within two minutes. Until then
+it is listed under *Approved, not sent* as *The agents are sending this*, without buttons. You don't have to do anything.
+
+If it is still there 15 minutes after your approval, look for a message in Lark: their email may be off or paused, or they refused it. Only then
+the button **I sent it** appears. Click it only after you have sent the email yourself, because the agents won't send it afterwards.
+Messages on other channels, and text you wrote yourself, always wait for you to send them.
+
 ### Emails to check
 
 This Inbox section appears only when an approved email from the agents ended without a clear answer from the mail server. The CRM has not

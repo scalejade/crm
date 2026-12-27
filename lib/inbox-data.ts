@@ -3,6 +3,7 @@
 // Everything waiting for a person, loaded once for the Inbox and the Overview.
 import { crmDb, type Row } from '@/lib/crm-db'
 import { isClosed, type Decision } from '@/lib/commercial'
+import { sendState } from '@/lib/agent-email'
 import { coldNext, coldViews, type ColdOverview } from '@/lib/cold-outreach'
 
 const DAY = 86400_000
@@ -10,7 +11,10 @@ const DAY = 86400_000
 export interface InboxData {
   approvals: Row[]
   propApprovals: Row[]
+  /** Approved and not sent. `send` says whether the agents or a person sends it. */
   ready: Row[]
+  /** Keys of the AI colleagues: their emails go out by themselves once approved. */
+  agents: string[]
   /** Automated emails whose outcome a person has to look up. */
   sendChecks: Row[]
   readyProps: Row[]
@@ -37,7 +41,7 @@ export async function loadInbox(): Promise<InboxData> {
   const c = crmDb()
   const results = await Promise.all([
     c.from('approvals').select('*, sales_drafts(*, deals(id, title), sales_draft_revisions(*))').eq('status', 'pending').not('draft_id', 'is', null).order('requested_at'),
-    c.from('sales_drafts').select('*, deals(id, title), sales_draft_revisions(*), draft_send_attempts(state, revision, detail)').eq('status', 'approved'),
+    c.from('sales_drafts').select('*, deals(id, title), sales_draft_revisions(*), draft_send_attempts(state, revision, detail), approvals(status, revision, decided_at)').eq('status', 'approved'),
     c.from('follow_ups').select('*, deals(id, title), contacts(id, full_name)').eq('status', 'open').lt('due_at', now.toISOString()).order('due_at'),
     c.from('follow_ups').select('*, deals(id, title), contacts(id, full_name)').eq('status', 'paused').order('updated_at', { ascending: false }).limit(50),
     c.from('follow_ups').select('*, deals(id, title), contacts(id, full_name)').eq('status', 'open').gte('due_at', now.toISOString()).lte('due_at', in7).order('due_at'),
@@ -50,11 +54,12 @@ export async function loadInbox(): Promise<InboxData> {
     c.from('proposals').select('*, deals(id, title)').eq('status', 'approved'),
     c.from('leads').select('id, title, owner, source_name, captured_at, contact_id, companies(name)').eq('status', 'new').eq('source_type', 'inbound').gte('captured_at', since).order('captured_at'),
     c.from('draft_send_attempts').select('*, sales_drafts(id, purpose, deal_id, lead_id, deals(id, title), sales_draft_revisions(revision, subject))').in('state', ['reserved', 'uncertain']).order('reserved_at'),
+    c.from('team_members').select('key').eq('kind', 'agent'),
   ])
   const cold = await c.rpc('cold_overview').then((r: Row) => (r.error ? null : r.data as ColdOverview))
   const failed = results.find(r => r.error)
   if (failed) throw new Error(failed.error.message)
-  const [approvals, ready, overdue, paused, upcoming, deadlines, inbound, outbound, dupes, openDeals, propApprovals, readyProps, enquiries, openSends]: Row[][] =
+  const [approvals, ready, overdue, paused, upcoming, deadlines, inbound, outbound, dupes, openDeals, propApprovals, readyProps, enquiries, openSends, members]: Row[][] =
     results.map(r => r.data ?? [])
 
   // Unanswered: latest inbound per deal, contact or lead with nothing sent to them after it.
@@ -84,14 +89,15 @@ export async function loadInbox(): Promise<InboxData> {
     idsFor('lead').length ? c.from('leads').select('id, title').in('id', idsFor('lead')) : { data: [] },
   ])
 
+  const agents = members.map(m => m.key as string)
   const sending = new Set(openSends.map(a => a.draft_id))
   // The next step of a cold email thread is shown and changed there.
   const ordinary = (rows: Row[]) => rows.filter(r => !r.cold_thread_id)
 
   return {
-    approvals, propApprovals, readyProps, cold,
+    approvals, propApprovals, readyProps, cold, agents,
     // While an automated send is open, "I sent it" would invite a second copy.
-    ready: ordinary(ready).filter(d => !sending.has(d.id)),
+    ready: ordinary(ready).filter(d => !sending.has(d.id)).map(d => ({ ...d, send: sendState(d, agents, now.getTime()) })),
     // A reservation normally closes within seconds. An old one means the sender stopped halfway.
     sendChecks: openSends.filter(a => a.state === 'uncertain' || Date.parse(a.checked_at) < now.getTime() - 15 * 60_000),
     overdue: ordinary(overdue), paused: ordinary(paused), upcoming: ordinary(upcoming), unanswered, dupes,

@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useLoad, type Row } from '@/lib/crm-db'
 import { loadInbox } from '@/lib/inbox-data'
+import { agentsSend } from '@/lib/agent-email'
 import { INTERACTION_CHANNELS } from '@/lib/commercial'
 import { COLD_STEPS, coldViews, type ColdRow } from '@/lib/cold-outreach'
 import { useIsAdmin, useMemberKey } from '@/lib/role-context'
@@ -153,7 +154,7 @@ function DuplicateCard({ review, records, onDone }: { review: Row; records: Reco
   )
 }
 
-function ApprovalCard({ approval, onDone, coldOn, cold }: { approval: Row; onDone: () => void; coldOn: boolean; cold?: ColdRow }) {
+function ApprovalCard({ approval, onDone, coldOn, cold, agents }: { approval: Row; onDone: () => void; coldOn: boolean; cold?: ColdRow; agents: string[] }) {
   const [form, setForm] = useState<FormSpec | null>(null)
   const draft = approval.sales_drafts
   const rev = draft?.sales_draft_revisions?.find((r: Row) => r.revision === approval.revision)
@@ -182,7 +183,8 @@ function ApprovalCard({ approval, onDone, coldOn, cold }: { approval: Row; onDon
       <RevisionChanges rev={rev} prev={prev} />
       {draft?.cold_thread_id && rev && <Rationale value={rev.cold_rationale} />}
       <DecisionButtons approval={approval as { id: string; revision: number }} onDone={onDone} approveLabel="Approve draft"
-        approved={draft?.cold_thread_id ? 'Approved. It goes out in the recipient\'s working hours.' : undefined} />
+        approved={draft?.cold_thread_id ? 'Approved. It goes out in the recipient\'s working hours.'
+          : agentsSend(rev, agents) ? 'Approved. The agents send it within a few minutes.' : undefined} />
       {coldOn && !draft?.cold_thread_id && draft?.owner === 'raka' && rev?.channel === 'email' && (
         <button className="text-xs text-indigo-400 hover:underline" onClick={() => setForm(designationForm(draft))}>This is a first cold email: plan its follow-ups</button>
       )}
@@ -198,8 +200,11 @@ function ReadyToSend({ draft, onDone }: { draft: Row; onDone: () => void }) {
     await navigator.clipboard.writeText([rev?.subject, rev?.body].filter(Boolean).join('\n\n'))
     toast.success('Copied')
   }
+  const failed = draft.draft_send_attempts?.some((a: Row) => a.state === 'failed' && a.revision === draft.current_revision)
   const markSent = async () => {
-    if (!confirm('Confirm you have sent this exact revision to the buyer?')) return
+    if (!confirm(draft.send === 'late'
+      ? 'Did you already send this exact email yourself, from your own mailbox? After this the agents will not send it.'
+      : 'Confirm you have sent this exact revision to the buyer?')) return
     setBusy(true)
     try {
       await callV1(`/drafts/${draft.id}/sent`, { revision: draft.current_revision })
@@ -215,17 +220,21 @@ function ReadyToSend({ draft, onDone }: { draft: Row; onDone: () => void }) {
     <Item
       title={draft.purpose ?? 'Approved draft'}
       meta={`Revision ${draft.current_revision} · ${rev?.channel ?? ''} to ${rev?.recipients?.map((r: Row) => r.address ?? r.name).join(', ')}`}
-      why={draft.draft_send_attempts?.some((a: Row) => a.state === 'failed' && a.revision === draft.current_revision)
-        ? 'The automatic send failed and nothing went out. Send it yourself and confirm here, or ask for a new revision.'
+      why={draft.send === 'sending'
+        ? `The agents are sending this. ${failed ? 'The first try failed and they are trying again. ' : ''}You don't have to do anything. If it hasn't gone out 15 minutes after your approval, you can take over here.`
+        : draft.send === 'late' && !failed ? 'The agents have not sent this. Their email may be off or paused, or they refused it: look for a message in Lark. Click “I sent it” only after you have sent it yourself.'
+        : failed ? 'The automatic send failed and nothing went out. Send it yourself and confirm here, or ask for a new revision.'
         : 'Approved but not sent yet. The linked follow-up stays open until you confirm the send.'}
       link={recordLink(draft)}
     >
-      <div className="flex gap-2">
-        <Button size="sm" variant="outline" onClick={copy}><Copy className="w-3.5 h-3.5" /> Copy text</Button>
-        <Button size="sm" onClick={markSent} disabled={busy}>
-          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} I sent it
-        </Button>
-      </div>
+      {draft.send !== 'sending' && (
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={copy}><Copy className="w-3.5 h-3.5" /> Copy text</Button>
+          <Button size="sm" onClick={markSent} disabled={busy}>
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} I sent it
+          </Button>
+        </div>
+      )}
     </Item>
   )
 }
@@ -300,6 +309,14 @@ function InboxView() {
   const ready = !!all
   useEffect(() => { if (ready && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView() }, [ready])
 
+  // Follow an email the agents are sending until it is gone or a person may take over.
+  const waiting = !!all?.ready.some(d => d.send === 'sending')
+  useEffect(() => {
+    if (!waiting) return
+    const t = setInterval(load, 30_000)
+    return () => clearInterval(t)
+  }, [waiting, load])
+
   if (error && !all) return <p className="p-6 text-sm text-red-400">The inbox could not be loaded: {error}</p>
   if (!all) return <Spinner />
   if (params.get('view') === 'cold') return <ColdPage data={all.cold} onChange={load} />
@@ -342,7 +359,7 @@ function InboxView() {
       </div>
 
       <Section id="decisions" title="Decisions" icon={CheckCircle2} tone="text-indigo-400" count={data.approvals.length + data.propApprovals.length}>
-        {data.approvals.map(a => <ApprovalCard key={a.id} approval={a} onDone={load} coldOn={!!all.cold?.settings.enabled} cold={all.cold?.threads.find(t => t.id === a.sales_drafts?.cold_thread_id)} />)}
+        {data.approvals.map(a => <ApprovalCard key={a.id} approval={a} onDone={load} agents={all.agents} coldOn={!!all.cold?.settings.enabled} cold={all.cold?.threads.find(t => t.id === a.sales_drafts?.cold_thread_id)} />)}
         {data.propApprovals.map(a => <ProposalApprovalCard key={a.id} approval={a} onDone={load} />)}
       </Section>
 
