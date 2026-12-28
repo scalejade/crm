@@ -85,7 +85,8 @@ Aim for at least three credible approaches among the first six candidates.
 
 1. Open **Overview**. *Today's decisions* shows up to three things: buyer replies and submission deadlines first, then overdue
    follow-ups, then approvals. Anything else that is urgent is listed below them with a link.
-2. Work through the **Inbox**. *My actions* shows only what is yours.
+2. Work through the **Inbox**. Each kind of work has a tab, with a number when something is waiting. It opens on the first tab with work in it.
+   *My actions* shows only what is yours.
 3. Open the **Pipeline** and choose *Missing a next step*. Every active deal needs an owner, a next action and a review date.
 
 ### Website enquiries

@@ -14,6 +14,7 @@ import { ColdList, ColdPage, Rationale, designationForm } from '@/components/crm
 import { DecisionButtons } from '@/components/crm/decision-buttons'
 import { callV1 } from '@/lib/v1-client'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import {
@@ -34,21 +35,55 @@ function recordLink(r: Row) {
   return null
 }
 
-function Section({ id, title, icon: Icon, count, tone, action, children }: {
-  id?: string; title: string; icon: React.ElementType; count: number; tone: string; action?: React.ReactNode; children: React.ReactNode
-}) {
+interface Section {
+  /** Also the link to it: /dashboard/inbox#overdue */
+  id: string
+  /** Short name on the tab. The full title is on the section itself. */
+  tab: string
+  title: string
+  icon: React.ElementType
+  count: number
+  tone: string
+  action?: React.ReactNode
+  body: React.ReactNode
+}
+
+/** One tab per section. Opens the linked one, otherwise the first with something in it. */
+function SectionTabs({ sections }: { sections: Section[] }) {
+  const [picked, setPicked] = useState(() => {
+    const linked = location.hash.slice(1)
+    return sections.some(s => s.id === linked) ? linked : sections.find(s => s.count > 0)?.id ?? sections[0].id
+  })
+  // "Emails to check" disappears with its last item.
+  const open = sections.some(s => s.id === picked) ? picked : sections[0].id
+  const pick = (id: string) => {
+    setPicked(id)
+    history.replaceState(null, '', `#${id}`) // a reload or the back button returns to this tab
+  }
   return (
-    <section id={id} className="bg-zinc-900 border border-zinc-800 rounded-xl scroll-mt-20">
-      <header className="flex items-center gap-2 px-4 py-3 border-b border-zinc-800">
-        <Icon className={cn('w-4 h-4', tone)} />
-        <h2 className="text-sm font-semibold text-zinc-100">{title}</h2>
-        <span className="ml-auto">{action}</span>
-        <span className="text-xs text-zinc-500 bg-zinc-800 rounded-full px-2 py-0.5">{count}</span>
-      </header>
-      <div className="divide-y divide-zinc-800">
-        {count === 0 ? <p className="px-4 py-4 text-xs text-zinc-600">Nothing here.</p> : children}
-      </div>
-    </section>
+    <Tabs value={open} onValueChange={pick}>
+      <TabsList className="flex flex-wrap h-auto">
+        {sections.map(s => (
+          <TabsTrigger key={s.id} value={s.id} className={cn('gap-1.5 px-2.5 text-xs', s.count > 0 && 'text-zinc-100')}>
+            <s.icon className={cn('w-3.5 h-3.5', s.count > 0 ? s.tone : 'text-zinc-600')} />
+            {s.tab}
+            {s.count > 0 && <span className="rounded-full bg-indigo-600 px-1.5 text-[11px] leading-4 text-white">{s.count}</span>}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+      {sections.map(s => (
+        // Kept mounted, so a half-written comment survives a look at another tab.
+        <TabsContent key={s.id} value={s.id} forceMount className="data-[state=inactive]:hidden bg-zinc-900 border border-zinc-800 rounded-xl">
+          <header className="flex items-center gap-2 px-4 py-3 border-b border-zinc-800">
+            <h2 className="text-sm font-semibold text-zinc-100">{s.title}</h2>
+            <span className="ml-auto">{s.action}</span>
+          </header>
+          <div className="divide-y divide-zinc-800">
+            {s.count === 0 ? <p className="px-4 py-8 text-center text-xs text-zinc-500">Nothing here.</p> : s.body}
+          </div>
+        </TabsContent>
+      ))}
+    </Tabs>
   )
 }
 
@@ -305,10 +340,6 @@ function InboxView() {
   const isAdmin = useIsAdmin()
   const { data: all, error, reload: load } = useLoad(loadInbox)
 
-  // Links such as /dashboard/inbox#overdue arrive before the sections exist.
-  const ready = !!all
-  useEffect(() => { if (ready && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView() }, [ready])
-
   // Follow an email the agents are sending until it is gone or a person may take over.
   const waiting = !!all?.ready.some(d => d.send === 'sending')
   useEffect(() => {
@@ -338,6 +369,109 @@ function InboxView() {
   const total = cold.length + data.approvals.length + data.propApprovals.length + data.sendChecks.length + data.ready.length + data.readyProps.length +
     data.overdue.length + data.unanswered.length + data.enquiries.length
 
+  const sections: Section[] = [
+    {
+      id: 'decisions', tab: 'Decisions', title: 'Decisions', icon: CheckCircle2, tone: 'text-indigo-400', count: data.approvals.length + data.propApprovals.length,
+      body: (
+        <>
+          {data.approvals.map(a => <ApprovalCard key={a.id} approval={a} onDone={load} agents={all.agents} coldOn={!!all.cold?.settings.enabled} cold={all.cold?.threads.find(t => t.id === a.sales_drafts?.cold_thread_id)} />)}
+          {data.propApprovals.map(a => <ProposalApprovalCard key={a.id} approval={a} onDone={load} />)}
+        </>
+      ),
+    },
+    ...(data.sendChecks.length > 0 ? [{
+      id: 'send-checks', tab: 'Emails to check', title: 'Emails to check', icon: MessageSquareWarning, tone: 'text-amber-400', count: data.sendChecks.length,
+      body: (
+        <>
+          {data.sendChecks.map(a => <SendCheck key={a.id} attempt={a} onDone={load} />)}
+        </>
+      ),
+    }] : []),
+    ...(showCold ? [{
+      id: 'cold', tab: 'Cold email', title: 'Cold email to review', icon: MailQuestion, tone: 'text-cyan-400', count: cold.length,
+      action: <Link href="/dashboard/inbox?view=cold" className="text-xs text-indigo-400 hover:underline">All cold email →</Link>,
+      body: (
+        <>
+          <ColdList rows={cold} onChange={load} />
+        </>
+      ),
+    }] : []),
+    {
+      id: 'unsent', tab: 'Not sent', title: 'Approved, not sent', icon: Send, tone: 'text-emerald-400', count: data.ready.length + data.readyProps.length,
+      body: (
+        <>
+          {data.ready.map(d => <ReadyToSend key={d.id} draft={d} onDone={load} />)}
+          {data.readyProps.map(p => <ReadyProposal key={p.id} proposal={p} onDone={load} />)}
+        </>
+      ),
+    },
+    {
+      id: 'replies', tab: 'Replies', title: 'Unanswered buyer messages', icon: MessageCircle, tone: 'text-sky-400', count: data.unanswered.length + data.enquiries.length,
+      body: (
+        <>
+          {data.unanswered.map(a => (
+            <Item key={a.id} title={a.subject || (a.body ?? '').slice(0, 120) || `${a.kind} message`}
+              meta={`${a.kind === 'other' && a.channel ? INTERACTION_CHANNELS[a.channel as keyof typeof INTERACTION_CHANNELS] ?? a.channel : a.kind} from ${a.contacts?.full_name ?? 'buyer'} · ${when(a.occurred_at)}`}
+              why={a.buyer_signal === 'ambiguous' ? 'Ambiguous reply: outreach is paused until someone reviews it.' : undefined}
+              link={recordLink(a)} />
+          ))}
+          {data.enquiries.map(l => (
+            <Item key={l.id} title={`New enquiry: ${l.title}`} meta={`${l.source_name} · owner ${l.owner ?? 'unassigned'} · ${when(l.captured_at)}`}
+              link={{ href: `/dashboard/leads?id=${l.id}`, label: 'Open lead' }} />
+          ))}
+        </>
+      ),
+    },
+    {
+      id: 'overdue', tab: 'Overdue', title: 'Overdue actions', icon: AlarmClock, tone: 'text-red-400', count: data.overdue.length,
+      body: (
+        <>
+          {data.overdue.map(f => (
+            <Item key={f.id} title={f.action} meta={`Owner ${f.owner} · was due ${when(f.due_at)}`}
+              why={f.escalated_at ? `Escalated to Nadia ${when(f.escalated_at)}` : undefined} link={recordLink(f)} />
+          ))}
+        </>
+      ),
+    },
+    {
+      id: 'next-step', tab: 'No next step', title: 'Deals without a next step', icon: MessageSquareWarning, tone: 'text-amber-400', count: data.needsNextStep.length,
+      body: (
+        <>
+          {data.needsNextStep.map(d => (
+            <Item key={d.id} title={d.title} meta={`${d.stage} · owner ${d.owner ?? 'unassigned'}`}
+              why={d.next_action ? `Review date passed (${when(d.next_review_at)})` : 'No next action or waiting reason recorded'}
+              link={{ href: `/dashboard/deals?id=${d.id}`, label: 'Open deal' }} />
+          ))}
+        </>
+      ),
+    },
+    {
+      id: 'blocked', tab: 'Blocked', title: 'Blocked or paused', icon: PauseCircle, tone: 'text-zinc-400', count: data.paused.length + data.dupes.length,
+      body: (
+        <>
+          {data.paused.map(f => (
+            <Item key={f.id} title={f.action} meta={`Owner ${f.owner}`} why={f.status_reason} link={recordLink(f)} />
+          ))}
+          {data.dupes.map(d => <DuplicateCard key={d.id} review={d} records={dupeRecords} onDone={load} />)}
+        </>
+      ),
+    },
+    {
+      id: 'upcoming', tab: 'Next 7 days', title: 'Next 7 days', icon: CalendarClock, tone: 'text-violet-400', count: data.upcoming.length + data.deadlines.length,
+      body: (
+        <>
+          {data.deadlines.map(l => (
+            <Item key={l.id} title={`Deadline: ${l.title}`} meta={when(l.deadline_at)}
+              link={l.deal_id ? { href: `/dashboard/deals?id=${l.deal_id}`, label: 'Open deal' } : { href: `/dashboard/leads?id=${l.id}`, label: 'Open lead' }} />
+          ))}
+          {data.upcoming.map(f => (
+            <Item key={f.id} title={f.action} meta={`Owner ${f.owner} · due ${when(f.due_at)}`} link={recordLink(f)} />
+          ))}
+        </>
+      ),
+    },
+  ]
+
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -358,73 +492,7 @@ function InboxView() {
         </div>
       </div>
 
-      <Section id="decisions" title="Decisions" icon={CheckCircle2} tone="text-indigo-400" count={data.approvals.length + data.propApprovals.length}>
-        {data.approvals.map(a => <ApprovalCard key={a.id} approval={a} onDone={load} agents={all.agents} coldOn={!!all.cold?.settings.enabled} cold={all.cold?.threads.find(t => t.id === a.sales_drafts?.cold_thread_id)} />)}
-        {data.propApprovals.map(a => <ProposalApprovalCard key={a.id} approval={a} onDone={load} />)}
-      </Section>
-
-      {data.sendChecks.length > 0 && (
-        <Section id="send-checks" title="Emails to check" icon={MessageSquareWarning} tone="text-amber-400" count={data.sendChecks.length}>
-          {data.sendChecks.map(a => <SendCheck key={a.id} attempt={a} onDone={load} />)}
-        </Section>
-      )}
-
-      {showCold && (
-        <Section id="cold" title="Cold email to review" icon={MailQuestion} tone="text-cyan-400" count={cold.length}
-          action={<Link href="/dashboard/inbox?view=cold" className="text-xs text-indigo-400 hover:underline">All cold email →</Link>}>
-          <ColdList rows={cold} onChange={load} />
-        </Section>
-      )}
-
-      <Section title="Approved, not sent" icon={Send} tone="text-emerald-400" count={data.ready.length + data.readyProps.length}>
-        {data.ready.map(d => <ReadyToSend key={d.id} draft={d} onDone={load} />)}
-        {data.readyProps.map(p => <ReadyProposal key={p.id} proposal={p} onDone={load} />)}
-      </Section>
-
-      <Section id="replies" title="Unanswered buyer messages" icon={MessageCircle} tone="text-sky-400" count={data.unanswered.length + data.enquiries.length}>
-        {data.unanswered.map(a => (
-          <Item key={a.id} title={a.subject || (a.body ?? '').slice(0, 120) || `${a.kind} message`}
-            meta={`${a.kind === 'other' && a.channel ? INTERACTION_CHANNELS[a.channel as keyof typeof INTERACTION_CHANNELS] ?? a.channel : a.kind} from ${a.contacts?.full_name ?? 'buyer'} · ${when(a.occurred_at)}`}
-            why={a.buyer_signal === 'ambiguous' ? 'Ambiguous reply: outreach is paused until someone reviews it.' : undefined}
-            link={recordLink(a)} />
-        ))}
-        {data.enquiries.map(l => (
-          <Item key={l.id} title={`New enquiry: ${l.title}`} meta={`${l.source_name} · owner ${l.owner ?? 'unassigned'} · ${when(l.captured_at)}`}
-            link={{ href: `/dashboard/leads?id=${l.id}`, label: 'Open lead' }} />
-        ))}
-      </Section>
-
-      <Section id="overdue" title="Overdue actions" icon={AlarmClock} tone="text-red-400" count={data.overdue.length}>
-        {data.overdue.map(f => (
-          <Item key={f.id} title={f.action} meta={`Owner ${f.owner} · was due ${when(f.due_at)}`}
-            why={f.escalated_at ? `Escalated to Nadia ${when(f.escalated_at)}` : undefined} link={recordLink(f)} />
-        ))}
-      </Section>
-
-      <Section title="Deals without a next step" icon={MessageSquareWarning} tone="text-amber-400" count={data.needsNextStep.length}>
-        {data.needsNextStep.map(d => (
-          <Item key={d.id} title={d.title} meta={`${d.stage} · owner ${d.owner ?? 'unassigned'}`}
-            why={d.next_action ? `Review date passed (${when(d.next_review_at)})` : 'No next action or waiting reason recorded'}
-            link={{ href: `/dashboard/deals?id=${d.id}`, label: 'Open deal' }} />
-        ))}
-      </Section>
-
-      <Section title="Blocked or paused" icon={PauseCircle} tone="text-zinc-400" count={data.paused.length + data.dupes.length}>
-        {data.paused.map(f => (
-          <Item key={f.id} title={f.action} meta={`Owner ${f.owner}`} why={f.status_reason} link={recordLink(f)} />
-        ))}
-        {data.dupes.map(d => <DuplicateCard key={d.id} review={d} records={dupeRecords} onDone={load} />)}
-      </Section>
-
-      <Section id="upcoming" title="Next 7 days" icon={CalendarClock} tone="text-violet-400" count={data.upcoming.length + data.deadlines.length}>
-        {data.deadlines.map(l => (
-          <Item key={l.id} title={`Deadline: ${l.title}`} meta={when(l.deadline_at)}
-            link={l.deal_id ? { href: `/dashboard/deals?id=${l.deal_id}`, label: 'Open deal' } : { href: `/dashboard/leads?id=${l.id}`, label: 'Open lead' }} />
-        ))}
-        {data.upcoming.map(f => (
-          <Item key={f.id} title={f.action} meta={`Owner ${f.owner} · due ${when(f.due_at)}`} link={recordLink(f)} />
-        ))}
-      </Section>
+      <SectionTabs sections={sections} />
     </div>
   )
 }
