@@ -5,7 +5,7 @@
     "<uuid> <time> <int> <any>": "a value of that kind",
     "{{name}}": "a value saved from an earlier answer (save)",
     "...": "further fields that are not part of this contract",
-    "auth": "agent:<key> = CRM_API_TOKEN + X-Actor (and X-Initiator of an admin); website = CRM_WEBSITE_INTAKE_TOKEN; lark = CRM_LARK_GATEWAY_TOKEN; human = a signed-in admin"
+    "auth": "agent:<key> = CRM_API_TOKEN + X-Actor (and X-Initiator of an admin); website = CRM_WEBSITE_INTAKE_TOKEN; lark = CRM_LARK_GATEWAY_TOKEN; human = a signed-in admin; bulko = the body signed with BULKO_WEBHOOK_SECRET (bulko:stale six minutes ago, bulko:wrong with another secret)"
   },
   "cases": [
     {
@@ -21,7 +21,10 @@
         "body": {
           "data": {
             "draft_send_phases": true,
-            "cold_follow_ups": false
+            "cold_follow_ups": false,
+            "outreach_gate": true,
+            "split_transport": true,
+            "delivery_reports": true
           }
         }
       }
@@ -755,6 +758,46 @@
         "status": 422,
         "body": {
           "error": "cannot send: this revision is not approved (draft is draft)"
+        }
+      }
+    },
+    {
+      "id": "draft-basis-agent",
+      "description": "Nothing on record shows that Ana knows us. An agent cannot vouch for it.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/drafts/{{draft_id}}/basis/",
+        "body": {
+          "basis": "Ana asked us at a fair"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "Not allowed for this caller"
+        }
+      }
+    },
+    {
+      "id": "draft-basis",
+      "description": "An admin can. Without it the reservation is refused as an unmarked first approach.",
+      "request": {
+        "auth": "human",
+        "method": "POST",
+        "path": "/drafts/{{draft_id}}/basis/",
+        "body": {
+          "basis": "Ana asked us at a fair"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "id": "{{draft_id}}",
+            "contact_basis": "Ana asked us at a fair",
+            "...": "…"
+          }
         }
       }
     },
@@ -1499,7 +1542,10 @@
         "body": {
           "data": {
             "draft_send_phases": true,
-            "cold_follow_ups": true
+            "cold_follow_ups": true,
+            "outreach_gate": true,
+            "split_transport": true,
+            "delivery_reports": true
           }
         }
       }
@@ -1764,7 +1810,8 @@
         "status": 200,
         "body": {
           "data": {
-            "matched": false
+            "matched": false,
+            "held": "<int>"
           }
         }
       }
@@ -1813,7 +1860,9 @@
             "reason_code": "opt_out",
             "lead_id": "{{cold_lead_id}}",
             "deal_id": null,
-            "contact_id": "{{cold_contact_id}}"
+            "contact_id": "{{cold_contact_id}}",
+            "owner": "raka",
+            "ambiguous": false
           }
         }
       }
@@ -1843,7 +1892,9 @@
             "reason_code": "opt_out",
             "lead_id": "{{cold_lead_id}}",
             "deal_id": null,
-            "contact_id": "{{cold_contact_id}}"
+            "contact_id": "{{cold_contact_id}}",
+            "owner": "raka",
+            "ambiguous": false
           }
         }
       }
@@ -1868,6 +1919,649 @@
             "enabled": false,
             "...": "…"
           }
+        }
+      }
+    },
+    {
+      "id": "outreach-state",
+      "description": "Whether sending is on. No buyer data.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "GET",
+        "path": "/outreach/"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "paused": false,
+            "draft_preparation": false,
+            "routes": [
+              {
+                "key": "correspondence",
+                "purpose": "correspondence",
+                "mode": "live",
+                "paused": false,
+                "...": "…"
+              },
+              {
+                "key": "outreach",
+                "purpose": "prospecting",
+                "mode": "off",
+                "paused": false,
+                "...": "…"
+              }
+            ],
+            "...": "…"
+          }
+        }
+      }
+    },
+    {
+      "id": "outreach-pause",
+      "description": "Any agent may stop all automated sending.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/outreach/pause/",
+        "body": {
+          "paused": true,
+          "reason": "Asked in Lark"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "paused": true,
+            "draft_preparation": false,
+            "routes": [
+              {
+                "key": "correspondence",
+                "purpose": "correspondence",
+                "mode": "live",
+                "paused": false,
+                "...": "…"
+              },
+              {
+                "key": "outreach",
+                "purpose": "prospecting",
+                "mode": "off",
+                "paused": false,
+                "...": "…"
+              }
+            ],
+            "...": "…"
+          }
+        }
+      }
+    },
+    {
+      "id": "outreach-resume-agent",
+      "description": "Only an admin resumes it, in the CRM.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/outreach/pause/",
+        "body": {
+          "paused": false
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "Only an admin resumes sending, in the CRM"
+        }
+      }
+    },
+    {
+      "id": "outreach-resume",
+      "description": "An admin resumes it.",
+      "request": {
+        "auth": "human",
+        "method": "POST",
+        "path": "/outreach/pause/",
+        "body": {
+          "paused": false
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "paused": false,
+            "draft_preparation": false,
+            "routes": [
+              {
+                "key": "correspondence",
+                "purpose": "correspondence",
+                "mode": "live",
+                "paused": false,
+                "...": "…"
+              },
+              {
+                "key": "outreach",
+                "purpose": "prospecting",
+                "mode": "off",
+                "paused": false,
+                "...": "…"
+              }
+            ],
+            "...": "…"
+          }
+        }
+      }
+    },
+    {
+      "id": "outreach-health",
+      "description": "The mailboxes this service could or could not read.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/outreach/health/",
+        "body": {
+          "mailboxes": [
+            {
+              "route_key": "correspondence",
+              "ok": true,
+              "unsettled": 0
+            },
+            {
+              "route_key": "outreach",
+              "ok": false,
+              "error_code": "EAUTH",
+              "unsettled": 0
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "paused": false,
+            "draft_preparation": false,
+            "routes": [
+              {
+                "key": "correspondence",
+                "purpose": "correspondence",
+                "mode": "live",
+                "paused": false,
+                "...": "…"
+              },
+              {
+                "key": "outreach",
+                "purpose": "prospecting",
+                "mode": "off",
+                "paused": false,
+                "...": "…"
+              }
+            ],
+            "...": "…"
+          }
+        }
+      }
+    },
+    {
+      "id": "outreach-health-bad",
+      "description": "A reading needs a route and a result.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/outreach/health/",
+        "body": {
+          "mailboxes": [
+            {
+              "route_key": "outreach"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "mailboxes must be a list of { route_key, ok }"
+        }
+      }
+    },
+    {
+      "id": "outreach-summary",
+      "description": "How much waits for a decision, for the private digest. Never who.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "GET",
+        "path": "/outreach/summary/"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "conversations": "<int>",
+            "first_contacts": "<int>",
+            "follow_ups": "<int>",
+            "held": "<int>",
+            "oldest_at": "<any>",
+            "exceptions": "<int>",
+            "fingerprint": "<any>"
+          }
+        }
+      }
+    },
+    {
+      "id": "outreach-candidates-off",
+      "description": "Preparing first emails is off by default.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "GET",
+        "path": "/outreach/candidates/"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "enabled": false,
+            "candidates": [],
+            "held": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "outreach-contact",
+      "description": "Where an address was published.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/outreach/contacts/",
+        "body": {
+          "contact_id": "{{contact_id}}",
+          "source_url": "https://agency.example/team"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "contact_id": "{{contact_id}}",
+            "basis": "published_business",
+            "source_url": "https://agency.example/team",
+            "...": "…"
+          }
+        }
+      }
+    },
+    {
+      "id": "outreach-permission-agent",
+      "description": "An agent cannot record a permission.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/outreach/contacts/",
+        "body": {
+          "contact_id": "{{contact_id}}",
+          "basis": "permission",
+          "permission": "She said yes on the phone"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "only an admin does this"
+        }
+      }
+    },
+    {
+      "id": "outreach-readiness-agent",
+      "description": "The review queue and readiness hold addresses: people only.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "GET",
+        "path": "/outreach/readiness/"
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "Not allowed for this caller"
+        }
+      }
+    },
+    {
+      "id": "outreach-review-agent",
+      "description": "The same for the queue.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "GET",
+        "path": "/outreach/review/"
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "Not allowed for this caller"
+        }
+      }
+    },
+    {
+      "id": "outreach-launch-early",
+      "description": "Nothing switches a route on while evidence is missing.",
+      "request": {
+        "auth": "human",
+        "method": "PATCH",
+        "path": "/outreach/settings/",
+        "body": {
+          "mode": {
+            "route": "outreach",
+            "mode": "live",
+            "reason": "We want to start now"
+          }
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "<any>"
+        }
+      }
+    },
+    {
+      "id": "outreach-settings-agent",
+      "description": "An agent cannot change routes, evidence or markets.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "PATCH",
+        "path": "/outreach/settings/",
+        "body": {
+          "control": {
+            "draft_preparation": true
+          }
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "Not allowed for this caller"
+        }
+      }
+    },
+    {
+      "id": "outreach-weekly",
+      "description": "Counts for a period. Unknown is null, not zero.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "GET",
+        "path": "/outreach/weekly/?from=2026-12-01T00:00:00.000Z&to=2026-12-08T00:00:00.000Z"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "from": "<any>",
+            "to": "<any>",
+            "total": {
+              "contacted": 0,
+              "positive_replies": 0,
+              "...": "…"
+            },
+            "groups": "<any>",
+            "synthetic": "<any>",
+            "unknown": {
+              "inbox_placement": null,
+              "...": "…"
+            },
+            "decisions": "<any>"
+          }
+        }
+      }
+    },
+    {
+      "id": "bulko-unsigned",
+      "description": "No signature, nothing stored. A CRM token does not open it.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/webhooks/bulko/",
+        "body": {
+          "id": "evt_1",
+          "type": "delivered",
+          "created_at": "2026-12-03T03:00:00Z",
+          "data": {
+            "email": "quiet@studio.example",
+            "source": "smtp",
+            "message_id": "<never-sent@example.test>",
+            "timestamp": "2026-12-03T03:00:00Z"
+          }
+        }
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": "Not accepted",
+          "details": {
+            "code": "signature_missing"
+          }
+        }
+      }
+    },
+    {
+      "id": "bulko-wrong",
+      "description": "Signed with another secret.",
+      "request": {
+        "auth": "bulko:wrong",
+        "method": "POST",
+        "path": "/webhooks/bulko/",
+        "body": {
+          "id": "evt_1",
+          "type": "delivered",
+          "created_at": "2026-12-03T03:00:00Z",
+          "data": {
+            "email": "quiet@studio.example",
+            "source": "smtp",
+            "message_id": "<never-sent@example.test>",
+            "timestamp": "2026-12-03T03:00:00Z"
+          }
+        }
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": "Not accepted",
+          "details": {
+            "code": "signature_wrong"
+          }
+        }
+      }
+    },
+    {
+      "id": "bulko-stale",
+      "description": "Genuine, but older than five minutes.",
+      "request": {
+        "auth": "bulko:stale",
+        "method": "POST",
+        "path": "/webhooks/bulko/",
+        "body": {
+          "id": "evt_1",
+          "type": "delivered",
+          "created_at": "2026-12-03T03:00:00Z",
+          "data": {
+            "email": "quiet@studio.example",
+            "source": "smtp",
+            "message_id": "<never-sent@example.test>",
+            "timestamp": "2026-12-03T03:00:00Z"
+          }
+        }
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": "Not accepted",
+          "details": {
+            "code": "signature_stale"
+          }
+        }
+      }
+    },
+    {
+      "id": "bulko-malformed",
+      "description": "Signed, but not an event this CRM can read.",
+      "request": {
+        "auth": "bulko",
+        "method": "POST",
+        "path": "/webhooks/bulko/",
+        "body": {
+          "id": "evt_1",
+          "type": "bounced",
+          "created_at": "2026-12-03T03:00:00Z",
+          "data": {
+            "email": "quiet@studio.example",
+            "source": "smtp",
+            "message_id": "<never-sent@example.test>",
+            "timestamp": "2026-12-03T03:00:00Z",
+            "bounce_type": "maybe"
+          }
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "Not accepted",
+          "details": {
+            "code": "bounce_type_unknown"
+          }
+        }
+      }
+    },
+    {
+      "id": "bulko-test",
+      "description": "The provider's own test event is stored and changes nothing.",
+      "request": {
+        "auth": "bulko",
+        "method": "POST",
+        "path": "/webhooks/bulko/",
+        "body": {
+          "id": "evt_test",
+          "type": "delivered",
+          "created_at": "2026-12-03T03:00:00Z",
+          "data": {
+            "email": "quiet@studio.example",
+            "source": "smtp",
+            "message_id": "<never-sent@example.test>",
+            "timestamp": "2026-12-03T03:00:00Z",
+            "test": true
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "received": true,
+            "duplicate": false,
+            "state": "ignored"
+          }
+        }
+      }
+    },
+    {
+      "id": "bulko-unmatched",
+      "description": "A delivery nobody here sent waits for a person.",
+      "request": {
+        "auth": "bulko",
+        "method": "POST",
+        "path": "/webhooks/bulko/",
+        "body": {
+          "id": "evt_2",
+          "type": "delivered",
+          "created_at": "2026-12-03T03:00:00Z",
+          "data": {
+            "email": "quiet@studio.example",
+            "source": "smtp",
+            "message_id": "<never-sent@example.test>",
+            "timestamp": "2026-12-03T03:00:00Z"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "received": true,
+            "duplicate": false,
+            "state": "unmatched"
+          }
+        }
+      }
+    },
+    {
+      "id": "bulko-unsubscribed",
+      "description": "An unsubscribe blocks the address at once, whatever message it names. Nobody here is known by it, so a person looks at it.",
+      "request": {
+        "auth": "bulko",
+        "method": "POST",
+        "path": "/webhooks/bulko/",
+        "body": {
+          "id": "evt_3",
+          "type": "unsubscribed",
+          "created_at": "2026-12-03T03:00:00Z",
+          "data": {
+            "email": "quiet@studio.example",
+            "source": "link",
+            "message_id": null,
+            "timestamp": "2026-12-03T03:00:00Z"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "received": true,
+            "duplicate": false,
+            "state": "unmatched"
+          }
+        }
+      }
+    },
+    {
+      "id": "bulko-again",
+      "description": "The same event again changes nothing.",
+      "request": {
+        "auth": "bulko",
+        "method": "POST",
+        "path": "/webhooks/bulko/",
+        "body": {
+          "id": "evt_3",
+          "type": "unsubscribed",
+          "created_at": "2026-12-03T03:00:00Z",
+          "data": {
+            "email": "quiet@studio.example",
+            "source": "link",
+            "message_id": null,
+            "timestamp": "2026-12-03T03:00:00Z"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "received": true,
+            "duplicate": true,
+            "state": "unmatched"
+          }
+        }
+      }
+    },
+    {
+      "id": "provider-events-agent",
+      "description": "Reports hold addresses: people only.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "GET",
+        "path": "/outreach/events/"
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "Not allowed for this caller"
         }
       }
     }

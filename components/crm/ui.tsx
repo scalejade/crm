@@ -80,6 +80,8 @@ export interface FormField {
   required?: boolean
   hint?: string
   wide?: boolean
+  /** Lines shown of a textarea; 3 unless the text is long. */
+  rows?: number
   /** Hide the field for the current values. Hidden fields are not submitted. */
   when?: (v: Record<string, string>) => boolean
 }
@@ -159,7 +161,7 @@ function SpecForm({ spec, onClose, onDone }: { spec: FormSpec; onClose: () => vo
               {f.type === 'select' ? (
                 <Select value={values[f.key]} onValueChange={v => set(f.key, v)} options={f.options ?? []} placeholder="Choose…" aria-label={f.label} />
               ) : f.type === 'textarea' ? (
-                <Textarea rows={3} value={values[f.key]} onChange={e => set(f.key, e.target.value)} />
+                <Textarea rows={f.rows ?? 3} value={values[f.key]} onChange={e => set(f.key, e.target.value)} />
               ) : (
                 <Input type={f.type === 'date' ? 'date' : 'text'} inputMode={f.type === 'number' || f.type === 'rate' ? 'decimal' : undefined}
                   value={values[f.key]} onChange={e => set(f.key, e.target.value)} />

@@ -22,6 +22,12 @@ export const POST = route('leads.create', async (req) => {
   const { data: full, error: readErr } = await db()
     .from('leads').select('*, lead_evidence(*)').eq('id', row.lead_id).single()
   if (readErr) throw dbError(readErr)
+  // The page the address was found on. Without it a cold email to this person is held, so a failure is not hidden.
+  const contact = body.contact as { email?: string; source_url?: string } | undefined
+  if (full.contact_id && contact?.email && contact.source_url) {
+    const { error: srcErr } = await db().rpc('record_outreach_contact', { p: { contact_id: full.contact_id, address: contact.email, source_url: contact.source_url }, p_actor: caller.actor })
+    if (srcErr) console.error('[api/v1 leads.create] contact source not recorded', srcErr.code)
+  }
   return { status: row.created ? 201 : 200, body: { data: full, created: row.created } }
 })
 

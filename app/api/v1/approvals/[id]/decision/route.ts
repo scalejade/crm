@@ -1,5 +1,5 @@
 import type { NextRequest } from 'next/server'
-import { authenticate, audit, db, dbError, readJson, requireInt, route, ApiError } from '@/lib/api-v1'
+import { authenticate, audit, db, dbError, pick, readJson, requireInt, route, ApiError } from '@/lib/api-v1'
 
 const DECISIONS = ['approved', 'changes_requested', 'rejected'] as const
 
@@ -45,18 +45,16 @@ export async function POST(req: NextRequest, ctx: RouteContext<'/api/v1/approval
       throw new ApiError(409, `Approval is already ${cur.status}`, { status: cur.status })
     }
 
-    const { data, error } = await db().from('approvals').update({
-      status: decision, decided_by: approver, decided_via: via, decided_at: new Date().toISOString(),
-      comment: (body.comment as string) ?? null,
-    }).eq('id', id).eq('status', 'pending').select().maybeSingle()
+    // `confirm_cold` also confirms the thread as a cold email. The database does both or neither.
+    const cold = body.confirm_cold
+    if (cold != null && (typeof cold !== 'object' || Array.isArray(cold))) throw new ApiError(422, 'confirm_cold must be an object')
+    const { data, error } = await db().rpc('decide_draft', {
+      p_approval: id, p_revision: revision, p_decision: decision, p_actor: approver, p_via: via,
+      p_comment: typeof body.comment === 'string' ? body.comment : null,
+      p_cold: cold && decision === 'approved' ? pick(cold as Record<string, unknown>, ['country', 'time_zone']) : null,
+    })
     if (error) throw dbError(error)
-    if (!data) {
-      // Lost a race with a concurrent click: return the stored outcome.
-      const { data: now } = await db().from('approvals').select('*').eq('id', id).single()
-      if (now?.status === decision) return { body: { data: now, replay: true } }
-      throw new ApiError(409, `Approval is already ${now?.status}`)
-    }
-    await audit({ ...caller, actor: approver }, 'approval', id, decision, { revision, via }, data.comment ?? undefined)
+    await audit({ ...caller, actor: approver }, 'approval', id, decision, { revision, via, ...(cold ? { confirmed_cold: true } : {}) }, (data as { comment: string | null }).comment ?? undefined)
     return { body: { data } }
   })(req)
 }

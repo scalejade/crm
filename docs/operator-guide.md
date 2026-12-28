@@ -125,10 +125,88 @@ Messages on other channels, and text you wrote yourself, always wait for you to 
 This Inbox section appears only when an approved email from the agents ended without a clear answer from the mail server. The CRM has not
 recorded it as sent, and it will not be sent again by itself.
 
-1. Look in the *Sent* folder of the shared mailbox.
+1. Ordinary email: look in the *Sent* folder of the mailbox. Cold email: look for the recipient in the Bulko dashboard. The CRM also shows here what Bulko reported.
 2. Choose **It went out** or **It did not go out**.
 
 Choose *It did not go out* only when you are sure. The draft can then be sent again.
+
+### Review emails: the daily page
+
+**Inbox → Review … drafts** opens one page with everything that waits for your yes or no, one email after the other: buyer replies first, then
+first contacts, then follow-ups. If the digest is on, a private Lark message with this link arrives at the time you chose. It says how many
+wait, never who.
+
+1. Read the email. It is shown exactly as it will be sent, with sender, recipient and the reason for writing.
+2. Choose **Approve this email**, or for a first contact **Confirm as cold email and approve**. That is one decision, not two.
+3. Otherwise choose **Edit**, **Send back**, **Skip**, **Postpone** or **Stop**. The next email appears by itself.
+
+There is no button for several at once. A changed text comes back for approval, with the changes marked. Items *on hold* say what is missing, and
+don't count as waiting. **They answered elsewhere** records a WhatsApp, call or LinkedIn answer and stops the outreach at once. You don't have to
+approve anything again in Lark.
+
+**Pause all sending** is on this page and in Settings → Cold email. In Lark, `/pause email` does the same. Approvals are kept, answers and
+opt-outs are still processed, and only an admin resumes it here. After a pause emails leave one by one, not all at once.
+
+### Which address an email leaves from
+
+| Email | Leaves from | Needs |
+|---|---|---|
+| Answer to a buyer, running business, enquiry, referral | The agent's normal address (Hostinger) | Your approval |
+| First contact and its follow-ups | The outreach address, sent by Bulko. Answers arrive in the shared mailbox at Hostinger. | Your approval, and an outreach route that is ready |
+| To somebody the CRM doesn't know, not marked as cold | It doesn't | **Mark as cold email**, or **They know us** with a sentence about how |
+
+The CRM never changes from one route to the other by itself, also not when a provider is down. The older *Emails* pages (templates and scheduled
+mail) refuse everybody who has not been in contact with us, and since upgrade 005 also an address that the CRM doesn't know. Colleagues with a login are allowed.
+
+### Get outreach ready
+
+**Settings → Cold email → Outreach readiness** lists what is missing, who fixes it and how. It has three stages.
+
+| Stage | What it allows | Main requirements |
+|---|---|---|
+| Set up | Nothing is sent | Provider, return mailbox, sender address, approver |
+| Controlled test | Email to your own test inboxes only | Sender identity, SPF, DKIM, DMARC, return mailbox is being read |
+| Live | Email to real prospects | Written provider permission, headers of a received message, real answer, bounce, "no" and Lark tests, a reviewed country with a calendar |
+
+- **Record evidence** asks what you saw, where and until when it is valid. A simulated result never counts. Published DNS doesn't prove that a
+  received message passed.
+- Nothing switches itself on. When everything is there, the approver presses the button and writes down the launch decision.
+- Changing the provider, mailbox, address or visible name switches the route off, voids its evidence and withdraws unused approvals.
+- With Bulko the page shows **Sending**, **Receiving answers** and **Delivery reports** separately, each with one next step.
+- **Countries** start as *not reviewed*, and nobody there is written to. Record what you or your adviser concluded, with sources and an expiry date.
+  Keep *only with permission* unless the review says otherwise.
+
+### Delivery reports from Bulko
+
+Bulko tells the CRM by itself what happened to an email. You only act when Settings → Cold email → *Delivery reports* says so.
+
+| It says | Do this |
+|---|---|
+| Nothing arrived yet | Create the webhook in Bulko and press *Send test event* there |
+| Reports were refused | The secret in the CRM and in Bulko differ. Copy it again. |
+| A report matched nothing | Look at it. *Set aside* it with a reason, or *Try again* if the email was recorded late. |
+| A report could not be applied | *Try again*. Outreach waits until it is solved. |
+
+**If Bulko switched the webhook off** (after 50 failures in a row): repair the CRM first, then in Bulko → Webhooks press *Send test event* and switch it on again. Compare the
+bounces, complaints and unsubscribes in Bulko's dashboard since the last report with the CRM, and enter missing ones with **Enter by hand**. Unsubscribes come first.
+Pause outreach until that is done.
+
+A person who unsubscribed, complained or whose address doesn't exist stays on the list for good. Nobody can remove them by a click.
+
+### Prepare first emails automatically
+
+**Settings → Cold email → Weekly plan** is off. When you switch it on, Raka drafts one first email for each qualified lead that is allowed to get one,
+at most three a day by default, and stops while nine are waiting. It starts no search and sends nothing. A lead counts when it is marked
+*pursue*, has a business address with a source, a dated fact from the last 120 days, and nobody at that company was approached in 90 days.
+
+The plan next to it (five Indonesian integrators, three Singapore or Malaysia partners, five Indonesian distributors, two Indonesian payment companies)
+is only a plan. It says when no search covers a line, so that an empty list isn't taken for *nobody fits*.
+
+### The outreach week
+
+**Reports → Outreach, last 7 days** counts companies researched, qualified and contacted, emails accepted, bounces, opt-outs, interested people, meetings,
+priced scopes and paid work, per country and kind of buyer. *Unknown* is not zero. Whether an email reached the inbox or the spam folder is always
+unknown here.
 
 ### Cold email
 
@@ -174,6 +252,8 @@ planned or sent. Friday prayers and shorter Ramadan hours are not in the calenda
 have a postal address to print, and Germany because it generally needs consent.
 
 ### Before you switch cold email on
+
+The technical checks below are also items in *Outreach readiness*. Record the evidence there: without it the route stays off.
 
 - [ ] **SPF** lists the server that sends our mail, **DKIM** signs it, and **DMARC** has a policy and a report address somebody reads. A test email to an
       outside mailbox shows `spf=pass`, `dkim=pass` and `dmarc=pass`.

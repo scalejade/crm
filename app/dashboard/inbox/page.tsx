@@ -12,6 +12,7 @@ import { useIsAdmin, useMemberKey } from '@/lib/role-context'
 import { FormDialog, Spinner, type FormSpec } from '@/components/crm/ui'
 import { ColdList, ColdPage, Rationale, designationForm } from '@/components/crm/cold-outreach'
 import { DecisionButtons } from '@/components/crm/decision-buttons'
+import { ReviewQueue } from '@/components/crm/review-queue'
 import { callV1 } from '@/lib/v1-client'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
@@ -297,7 +298,7 @@ function SendCheck({ attempt, onDone }: { attempt: Row; onDone: () => void }) {
   return (
     <Item title={subject || attempt.sales_drafts?.purpose || 'Automated email'}
       meta={`Revision ${attempt.revision} · from ${attempt.provider_account} to ${attempt.recipients.join(', ')} · ${when(attempt.checked_at)}`}
-      why="The mail server gave no clear answer, so nothing was recorded and it will not be sent again. Look in the Sent folder of the mailbox first."
+      why={`The mail server gave no clear answer, so nothing was recorded and it will not be sent again. ${attempt.delivery ? `The sending provider reports: ${attempt.delivery}, ${when(attempt.delivery_at)}. That speaks for “It went out”; the decision is yours.` : attempt.transport?.smtp_host ? `Look for the recipient in the dashboard of the sending provider (${attempt.transport.smtp_host}).` : 'Look in the Sent folder of the mailbox first.'}`}
       link={recordLink(attempt.sales_drafts ?? {})}>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" onClick={() => settle('accepted')} disabled={busy}><Send className="w-3.5 h-3.5" /> It went out</Button>
@@ -492,11 +493,21 @@ function InboxView() {
         </div>
       </div>
 
+      {data.approvals.length > 0 && (
+        <Link href="/dashboard/inbox?view=review" className="flex items-center justify-between rounded-xl border border-indigo-800 bg-indigo-950/40 px-4 py-3 text-sm text-indigo-100 hover:border-indigo-600">
+          <span>Review {data.approvals.length} {data.approvals.length === 1 ? 'draft' : 'drafts'}, one after the other</span><span aria-hidden>→</span>
+        </Link>
+      )}
       <SectionTabs sections={sections} />
     </div>
   )
 }
 
+/** /dashboard/inbox?view=review is what the private daily message links to. */
+function InboxRoute() {
+  return useSearchParams().get('view') === 'review' ? <ReviewQueue /> : <InboxView />
+}
+
 export default function InboxPage() {
-  return <Suspense fallback={<Spinner />}><InboxView /></Suspense>
+  return <Suspense fallback={<Spinner />}><InboxRoute /></Suspense>
 }

@@ -110,7 +110,7 @@ These hold for UI edits too, not only API calls.
 | Revise draft | `POST /drafts/{id}/revisions` | `revision` must equal `current_revision + 1` |
 | Confirm a manual send | `POST /drafts/{id}/sent` | Any admin (or the agent service with `X-Initiator: <that admin's team key>`, e.g. `admin`). `{revision, sent_at?, provider_account?, provider_message_id?}` |
 | Send email automatically | `POST /drafts/{id}/sent` with `phase` | See [Automated email](#automated-email) |
-| Supported features | `GET /capabilities` | `{data: {draft_send_phases: true, cold_follow_ups: false}}`. A missing or false value, or `404`, means: do not try. |
+| Supported features | `GET /capabilities` | `{data: {draft_send_phases: true, cold_follow_ups: false, outreach_gate: true, split_transport: true, delivery_reports: true}}`. A missing or false value, or `404`, means: do not try. |
 | Receive a website enquiry | `POST /intake/website` | See [Website enquiries](#website-enquiries) |
 | Create proposal | `POST /proposals` | New revision. Older unsent revisions are superseded. |
 | Confirm proposal submitted | `POST /proposals/{id}/sent` | Any admin (or `X-Initiator: <admin's team key>`). Needs an approved proposal. Moves the deal to Proposal sent. |
@@ -118,7 +118,10 @@ These hold for UI edits too, not only API calls.
 | Sales funnel | `GET /reports/funnel?group_by=&from=&to=&cutoff=` | See [Funnel](#funnel) |
 | Request approval | `POST /approvals` | `{draft_id, revision}` or `{proposal_id}`. A repeated request returns the open request. |
 | List approvals | `GET /approvals?status=pending` | |
-| Decide approval | `POST /approvals/{id}/decision` | `{decision: approved / changes_requested / rejected, revision, comment?, lark_user_id?}`. A repeated click returns the stored result. |
+| Decide approval | `POST /approvals/{id}/decision` | `{decision: approved / changes_requested / rejected, revision, comment?, lark_user_id?, confirm_cold?}`. A repeated click returns the stored result. `confirm_cold: {country?, time_zone?}` also confirms a proposed cold email in the same transaction; it is refused for any other draft. |
+| Existing relationship | `POST /drafts/{id}/basis` | Signed-in admins only. `{basis}` says how the recipient already knows us, so an ordinary email is not held as a first approach. |
+| Sending, routes and review | `/outreach…` | See [Outreach routes and the send gate](#outreach-routes-and-the-send-gate) |
+| Delivery reports from Bulko | `POST /webhooks/bulko` | Signed by Bulko, no token. See [Delivery reports](#delivery-reports) |
 | Ban or unban a login | `POST /admin/users/{id}/ban` | Admin signed in to the CRM only. `{banned: true / false}`. Banning blocks sign-in and removes the person's role. |
 | Set a person's Lark ID | `PUT /admin/members/{key}/lark` | Admin only, from the CRM. `{lark_user_id: "ou_…" or null}`. Lets that admin approve from Lark cards. |
 | Cold email follow-ups | `/cold-outreach…` | See [Cold email follow-ups](#cold-email-follow-ups) |
@@ -185,7 +188,7 @@ One approved draft revision is sent in two steps, so the timeline shows only mai
 1. Check `GET /capabilities`. Stop unless `draft_send_phases` is `true`.
 2. **Reserve**: `{phase: "reserve", revision, provider_account, provider_message_id}` with `X-Actor` set to the draft's owner and
    `X-Initiator` to the approver's team key. The CRM checks the approval, the revision, that you own the draft, and every recipient, including
-   opt-outs and paused outreach. It does not know which address belongs to which agent: the agent service checks that. Send only if the answer has `state: "reserved"`. Repeat the call right before each attempt.
+   opt-outs, paused outreach and the [send gate](#outreach-routes-and-the-send-gate). Send only if the answer has `state: "reserved"`. Repeat the call right before each attempt.
 3. Send the message with that message id.
 4. **Finalize**: `{phase: "finalize", reservation_id, provider_message_id, revision, outcome, occurred_at, detail?}`
 
@@ -194,6 +197,11 @@ One approved draft revision is sent in two steps, so the timeline shows only mai
 | `accepted` | The mail server took the message | One sent activity, linked follow-ups closed, one `draft.sent` event. It doesn't mean the message was delivered. |
 | `failed` | It certainly did not go out | The draft stays approved. A new attempt needs a new message id. |
 | `uncertain` | Nobody can tell | No new attempt until a person settles it in the Inbox, under *Emails to check* |
+
+With `outcome: "failed"` the agent service may add `code`, when the sending server refused the email itself:
+
+- `recipient_suppressed`: the provider has the address on its own list. The CRM adds it to the local list and stops the thread.
+- `policy_rejected`: the provider refused the content. The approval ends, the draft goes back to *draft* and the thread waits for a person. Nothing is sent again by itself.
 
 Repeat *finalize* until it is answered. The same outcome again changes nothing, and a different one is a `409`. Both phases are answered
 from the attempt's current state, not from a stored reply. An opt-out after `accepted` does not erase the activity.
@@ -220,6 +228,8 @@ sends: every email is a draft that one named approver approves and that goes out
 - **Mail kinds:** `reply`, `opt_out`, `auto_reply` (`return_on` = first day back), `bounce`, `delivery_problem`, `complaint`. The answer is
   `{matched: false}` or `{matched: true, new, cold_thread_id, status, reason_code, lead_id, deal_id, contact_id}`. The same kind and message id
   again changes nothing. An opt-out suppresses the person at once. `needs_thread: true` matches by `references` only: use it for a plain "no".
+  The answer also has `owner` (who handles the thread) and `ambiguous: true` when a person has to decide what the message means; the outreach is paused until then.
+  Without a thread it can say `suppressed: true` (an opt-out from an address without a thread) or `held: <n>` (outreach to that company that now waits).
 - **Actions:** `assess` and `skip` for the owner or the approver; `confirm`, `decline`, `postpone`, `resume`, `archive` and `reconsider` for the approver only;
   `pause` and `stop` for any admin. People send `expected_version`.
 - **Drafts:** `cold_outreach: {segment, country?, time_zone?, signal, signal_url, permitted_route?}` on the first email, or `cold_thread_id` on the
@@ -228,6 +238,59 @@ sends: every email is a draft that one named approver approves and that goes out
 - Eligibility is checked when a step is planned, drafted, approved and reserved. If anything is unknown, the answer is no.
 
 Statuses: `proposed`, `active`, `paused`, `archived`, `stopped`. Steps: `first_email`, `day4`, `day10`, `archive`.
+
+### Outreach routes and the send gate
+
+`outreach_gate: true` in `GET /capabilities` means that this CRM decides which emails may leave, and from where. The checks run in the
+database, when an approval is asked for, when it is given and when a send is reserved.
+
+- **Two routes.** `correspondence` is ordinary mail. `outreach` is a separate provider and mailbox for people who have not been in contact with
+  us. Neither replaces the other. `outreach` is off after the upgrade and has no provider.
+- **What counts as prospecting:** every email in a cold thread, and every email to somebody the records don't show as known. Known means a
+  meeting, a received message, a real enquiry or referral, or a deal in Discovery or later. A lead that an agent found is not known, whatever
+  its label says. An unmarked first approach is refused with `422` until it is marked as cold, or an admin records the relationship.
+- **What an approval covers:** the revision, the kind of email, the route, the sender, the reply address and the recipient. If one of them
+  changes, the approval no longer counts. Approvals for outreach expire after `approval_days`.
+- **`425` on *reserve*** keeps the approval. `details` is the time to try again and `hint` the reason: `paused`, `mailbox` (the return mailbox
+  was not read in the last 15 minutes), `limit` (emails in 24 hours) or `spacing`. Cold working hours have no hint. `health` means
+  that a received message or a delivery report is not processed yet, or that the login at the sending server was not confirmed in 24 hours.
+- **One provider sends, another mailbox receives.** That is so as soon as the route names a `smtp_host` (`split_transport: true`). `inbox_mode: "shared"` says
+  that answers arrive in the mailbox ordinary mail uses; nothing assumes it. *Reserve* then needs
+  `transport: {smtp_host, mailbox, inbox_mode, from_name, reply_to, route_version}`, as the agent service is about to send. If one value differs from the
+  route or from what was approved, the answer is `422` and nothing may be sent. The recipient sees `display_name`, and every body has to end with the route's `signature`.
+
+| Route | Who | What it does |
+|---|---|---|
+| `GET /outreach` | Everyone in the team, agents | Paused or not, and the mode of each route. No buyer data. |
+| `POST /outreach/pause` | `paused: true` everyone; `false` admins only | `{paused, route?, reason?}`. Stops everything or one route. Receiving mail, opt-outs and *finalize* go on. |
+| `POST /outreach/health` | Agent service | `{mailboxes: [{route_key, ok, error_code?, unsettled, oldest_unprocessed_at?, outbound?, setup?}]}`, every minute. Codes only. `outbound: {ok, error_code?}` after the sending login was tried; `setup: {smtp_host, mailbox, inbox_mode, senders}` is what the service is set up with, and is compared with the route. |
+| `GET /outreach/summary` | Everyone in the team, agents | How many emails wait, for the private digest. Never who. |
+| `GET /outreach/review` | People | The review queue, in the order to decide it |
+| `GET /outreach/candidates` | Everyone in the team, agents | Qualified leads that may get one first draft today, and how many are held for which reason. Reading it creates nothing. |
+| `POST /outreach/contacts` | Agents, admins | `{contact_id, address?, source_url}` records where an address was published. Only an admin records `basis: permission` or `introduced`. |
+| `GET /outreach/weekly?from=&to=` | Everyone in the team, agents | Counts per country and segment. `null` means unknown. |
+| `GET /outreach/readiness` | People | Every requirement with its evidence, problem, owner and fix |
+| `PATCH /outreach/settings` | Admins | Exactly one of `route`, `mode`, `check`, `market` or `control` |
+| `GET /outreach/events` | People | Status of the webhook, reports that failed or matched nothing, counts |
+| `POST /outreach/events` | Admins | `{type, address, bounce_type?, message_id?, occurred_at?}` enters a report that only shows in the provider's dashboard |
+| `POST /outreach/events/{id}` | Admins | `{action: "replay" / "dismiss", reason?}` |
+
+`POST /leads` records `contact.source_url` with the contact's address. Without a recorded source a cold email to that person is held.
+
+### Delivery reports
+
+`POST /webhooks/bulko/` takes the events `delivered`, `bounced`, `complained` and `unsubscribed` ([Bulko's description](https://bulko.io/en/kb/api/webhooks/), read on
+28 December 2026). Register the address **with the final slash**: Bulko doesn't follow redirects.
+
+- **Signature:** `Bulko-Signature: t=<unix>,v1=<hex>`, HMAC-SHA256 of `<t>.<exact body>` with `BULKO_WEBHOOK_SECRET`, valid for five minutes. No token opens
+  this route, and the secret opens no other. It has to differ from every other secret, or the route answers `503`.
+- **Answers:** `200 {data: {received, duplicate, state}}` means stored. `401`, `413` and `422` are refused and only counted. After `500` or `503` Bulko tries again.
+- **Stored once per event id**, then applied in the same transaction. States: `applied`, `ignored`, `unmatched`, `failed`, `dismissed`. What failed is tried again by
+  `/api/v1/outbox/dispatch`, and holds outreach back until it is solved. The address is erased once the event is applied. The server's own words are never stored.
+- **Matching** needs the message id *and* the address. An `unsubscribed`, a `complained` or a hard bounce counts for the address even without a match.
+- **Delivery and acceptance are different things.** *Finalize* says that the server took the message. A report adds `delivery` to the attempt and never settles an `uncertain` one.
+- Events can come late, twice or in another order. A later `delivered` never removes a complaint, an opt-out or a hard bounce.
+- Nothing takes an address off the list.
 
 ### Website enquiries
 

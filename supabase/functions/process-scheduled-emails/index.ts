@@ -46,6 +46,17 @@ Deno.serve(async (req: Request) => {
     .eq('status', 'scheduled')
     .select('*')
 
+  // The database leaves a draft out of the claim when a recipient opted out, is in a cold email thread or never
+  // contacted us (Part 10). Marked as failed, so it is seen and does not block the drafts behind it. A pause
+  // keeps the draft scheduled.
+  const taken = new Set((claimed ?? []).map((d: { id: string }) => d.id))
+  for (const id of ids.filter((x: string) => !taken.has(x))) {
+    const { data: left } = await supabase.schema('crm').from('email_drafts').select('recipients').eq('id', id).eq('status', 'scheduled').maybeSingle()
+    if (!left) continue
+    const { data: why } = await supabase.schema('crm').rpc('mailer_block_reason', { p_recipients: left.recipients, p_scheduled: true })
+    if (why) await supabase.schema('crm').from('email_drafts').update({ status: 'failed', last_error: `Not sent: ${why}` }).eq('id', id).eq('status', 'scheduled')
+  }
+
   let sent = 0
   let failed = 0
   const smtpCache = new Map<string, ResolvedSmtp>()

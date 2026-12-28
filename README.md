@@ -26,7 +26,7 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
 - [Rollout](docs/rollout-2027.md): backup, database upgrade, deployment and going back
 - [Agent API](docs/api-v1.md)
 
-A new database runs `supabase/setup.sql`. An existing one runs the files in `supabase/upgrades/` in number order. After running 001 or 002 again, run 003 again too.
+A new database runs `supabase/setup.sql`. An existing one runs the files in `supabase/upgrades/` in number order. After running an older file again, run all later ones again too.
 
 ## Tests
 
@@ -38,6 +38,9 @@ The tests use an in-memory Postgres that is installed in `tests/`. They never co
 
 `tests/contract-check.mjs` compares a running CRM with the published examples in `docs/contract-fixtures.json`. It creates records, so it
 accepts only a local address. Use an empty, disposable database.
+
+`node tests/local-crm.mjs` builds this app from a copy without `.env` files and runs it on fictional data in memory, on 127.0.0.1 only. The agent
+service's `npm run dry-run` uses it to play three working weeks of outreach through both systems.
 
 ## Learn More
 

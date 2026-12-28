@@ -135,6 +135,94 @@ Switching on adds nobody. Emails sent before it stay ordinary emails and get no 
    doesn't show them, and shows their drafts as ordinary ones.
 4. Keep the new tables and columns. They hold opt-outs, sent emails and the history of decisions.
 
+## Outreach readiness (upgrade 004)
+
+A separate release after 003. It adds the outreach route, the review page and the send gate. Nothing here has been run on production.
+
+**What changes the moment it has run:** first contacts no longer leave through the ordinary mailbox, and the outreach route is off. So no cold email is
+sent until the route is launched. Answers to buyers go on as before.
+
+### Release, in this order
+
+1. `/pause` in Lark, settle *Emails to check*, and back up the database. Rehearse on the restored copy.
+2. Run [`supabase/upgrades/004-outreach-readiness.sql`](../supabase/upgrades/004-outreach-readiness.sql) in the SQL Editor. It is one transaction and safe to run again.
+   **If you ever run 001, 002 or 003 again, run 004 after them.**
+3. Check:
+
+   ```sql
+   SELECT crm.capabilities();                                          -- "outreach_gate": true
+   SELECT key, purpose, mode, provider FROM crm.outreach_routes;       -- correspondence live, outreach off without provider
+   SELECT draft_preparation, paused_at FROM crm.outreach_control;      -- false, empty
+   SELECT country, status FROM crm.outreach_markets;                   -- ID, MY, SG: unreviewed
+   ```
+
+4. Deploy the CRM, and the two edge functions `process-scheduled-emails` and `send-custom-email`. The database holds back older versions of the first one.
+   The second has to be redeployed: the older version sends without asking the database.
+5. Deploy the agent service with `OUTREACH_MAIL_ENABLED=false`. Its migration `007_mail_accounts` runs at start. Send `/resume` in Lark, then **Resume** in
+   Settings → Cold email if `/pause` was sent to a version that also pauses the CRM.
+6. Work through *Outreach readiness* in Settings. Connecting the mailbox is described in the agent service's `docs/operations.md`.
+
+Approvals given before the upgrade for ordinary email stay valid. Cold emails that were approved before it have to be approved again.
+
+An older agent service with this CRM can't send cold emails: they are refused, because its address is not on the outreach route. This version of the agent service
+with an older CRM doesn't send cold emails either.
+
+### Switches
+
+| Switch | Off means |
+|---|---|
+| Settings → Cold email → Outreach readiness → mode | No first contact or follow-up is approved or sent |
+| Settings → Cold email → Weekly plan | No first email is drafted without being asked |
+| **Pause all sending**, or `/pause email` in Lark | No automated email at all. Approvals are kept. |
+| `OUTREACH_MAIL_ENABLED` (agent service) | The outreach mailbox is not connected; cold emails are refused |
+| `reviewDigest.times` empty (agent service, `config/team.json`) | No digest; each draft gets its own card, as before |
+
+### Going back
+
+1. **Pause all sending**, then switch the outreach route off. Settle *Emails to check*.
+2. Set `OUTREACH_MAIL_ENABLED=false` and restart the agent service. Before that, let it read the return mailbox once more, so late answers and opt-outs are recorded. As
+   long as people may answer, somebody has to read that mailbox by hand.
+3. Redeploy the previous CRM or agent service if you need to. Keep 004: its checks also protect older versions. The older CRM shows no review page, so use *Decisions* in the Inbox.
+4. Never drop the new tables. They hold where addresses came from, the evidence and the pauses.
+5. An agent service from before 004 doesn't know the second mailbox. Keep `COLD_FOLLOW_UPS_ENABLED=false` on it.
+
+To take back 004 itself, restore the backup, and only if existing data was damaged. That also loses the opt-outs received since, so export them first.
+
+## Split transport (upgrade 005)
+
+A separate release after 004. Bulko sends the first contacts, and answers arrive in the shared mailbox at Hostinger. It also receives Bulko's delivery reports. Nothing here
+has been run on production, and it switches nothing on.
+
+**What changes the moment it has run:** the older *Emails* pages refuse an address that the CRM doesn't know. Everything else waits until the outreach route names a sending server.
+
+### Release, in this order
+
+1. `/pause` in Lark, settle *Emails to check*, and back up the database. Rehearse on the restored copy.
+2. Run [`supabase/upgrades/005-split-transport.sql`](../supabase/upgrades/005-split-transport.sql) in the SQL Editor. It is one transaction and safe to run again. It needs 004.
+   **If you ever run 001 to 004 again, run 005 after them.**
+3. Check:
+
+   ```sql
+   SELECT crm.capabilities();                                                -- "split_transport": true, "delivery_reports": true
+   SELECT key, mode, provider, smtp_host, inbox_mode FROM crm.outreach_routes; -- outreach still off, smtp_host empty
+   SELECT count(*) FROM crm.provider_events;                                  -- 0
+   ```
+
+4. Deploy the CRM. Leave `BULKO_WEBHOOK_SECRET` empty: the webhook then answers `503` and stores nothing.
+5. Deploy the agent service with `OUTREACH_MAIL_ENABLED=false`. Its migration `008_sales_updates` runs at start. Send `/resume`.
+6. When there is an SMTP login: save the route in Settings → Cold email, create the webhook in Bulko with the address `https://<crm>/api/v1/webhooks/bulko/` (final slash) and the four events,
+   put its secret in `BULKO_WEBHOOK_SECRET`, redeploy, and press *Send test event* in Bulko.
+7. Follow the agent service's `docs/operations.md` for the controlled test.
+
+An older agent service sends no cold email on a route with a sending server: it is refused, because it can't say how it sends. An older CRM gets no cold email from this version of
+the agent service. Ordinary email works in every combination.
+
+### Going back
+
+1. **Pause all sending**, switch the outreach route off, and set `OUTREACH_MAIL_ENABLED=false` in the agent service. Settle *Emails to check*.
+2. Keep the webhook and the shared mailbox running as long as people may answer, unsubscribe or complain.
+3. Redeploy the previous version of the CRM if you need to. It has no webhook, so enter what Bulko reports by hand. Keep 005 and its tables: they hold opt-outs and complaints.
+
 ## Going back
 
 Stop first, then go back:

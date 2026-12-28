@@ -7,7 +7,8 @@ import { openCrm } from './db.mjs'
 let crm
 let seq = 0
 const RAKA = 'raka@mail.example'
-const at = iso => crm.pg.exec(`CREATE OR REPLACE FUNCTION crm.cold_now() RETURNS TIMESTAMPTZ LANGUAGE sql STABLE AS $f$ SELECT '${iso}'::timestamptz $f$`)
+let clock
+const at = iso => crm.pg.exec(`CREATE OR REPLACE FUNCTION crm.cold_now() RETURNS TIMESTAMPTZ LANGUAGE sql STABLE AS $f$ SELECT '${clock = iso}'::timestamptz $f$`)
 const thread = id => crm.one('service', 'SELECT * FROM crm.cold_threads WHERE id = $1', [id])
 const run = () => crm.call('service', 'run_cold_outreach')
 const act = async (id, action, p = {}, actor = 'admin', version = null) => crm.call('service', 'cold_action', id, action, p, actor, version)
@@ -23,8 +24,14 @@ before(async () => {
   crm = await openCrm()
   await at('2027-01-04T02:00:00Z')
   await crm.call('service', 'save_cold_calendar', { country: 'SG', covered_from: '2027-01-01', covered_through: '2027-12-31', holidays: HOLIDAYS_SG }, 'admin')
+  await crm.pg.exec(`UPDATE crm.team_members SET lark_user_id = 'ou_admin' WHERE key = 'admin'`)
   await crm.call('service', 'save_cold_settings', { enabled: true }, 'admin')
+  // Part 10 lets nothing out without a launched route. Its own rules are in outreach.test.mjs.
+  await crm.openRoute({ address: RAKA, countries: ['SG', 'MY'] })
 })
+/** What a real email always has: its own words (a changed number is not enough) and a way to say no. */
+const words = v => String(v).replace(/\d/g, n => 'abcdefghij'[n])
+const signed = (body, to) => `${body}, ${words(to?.[0]?.address ?? to?.[0]?.contact_id ?? 'you')}. Reply "no" and I will not write again.`
 
 /** A sourced lead with one contact, the way Raka creates it. */
 async function person(extra = {}) {
@@ -33,6 +40,7 @@ async function person(extra = {}) {
     company: { name: `Buyer ${n}`, domain: `buyer${n}.example`, country: 'SG' }, contact: { name: `Person ${n}`, email: `person${n}@buyer${n}.example` },
     market_country: 'SG', market_time_zone: 'Asia/Singapore', acquisition_channel: 'outbound', ...extra })
   const lead = await crm.one('service', 'SELECT * FROM crm.leads WHERE id = $1', [lead_id])
+  await crm.call('service', 'record_outreach_contact', { contact_id: lead.contact_id, source_url: `https://buyer${n}.example/team` }, 'raka')
   return { n, lead, email: `person${n}@buyer${n}.example` }
 }
 const propose = (p, extra = {}, actor = 'raka') => crm.call('service', 'propose_cold_outreach', { lead_id: p.lead.id, segment: 'agency_overseas', ...SIGNAL, ...extra }, actor)
@@ -45,9 +53,9 @@ async function draft(p, threadId, { body = 'Hello', rationale = RATIONALE, chann
 }
 const revise = (id, revision, { body = 'Hello again', rationale = null, channel = 'email', to, by = 'raka' }) =>
   crm.service(`INSERT INTO crm.sales_draft_revisions (draft_id, revision, channel, recipients, subject, body, created_by, cold_rationale) VALUES ($1, $2, $3, $4, 'payment API migration', $5, $6, $7)`,
-    [id, revision, channel, JSON.stringify(to), body, by, rationale && JSON.stringify(rationale)])
+    [id, revision, channel, JSON.stringify(to), signed(body, to), by, rationale && JSON.stringify(rationale)])
 const request = async (id, revision = 1) => crm.one('service', `INSERT INTO crm.approvals (user_id, draft_id, revision, requested_by) SELECT user_id, id, $2, owner FROM crm.sales_drafts WHERE id = $1 RETURNING *`, [id, revision])
-const decide = (a, status, by = 'admin') => crm.service(`UPDATE crm.approvals SET status = $2, decided_by = $3, decided_via = 'crm', decided_at = now() WHERE id = $1`, [a.id, status, by])
+const decide = (a, status, by = 'admin') => crm.service(`UPDATE crm.approvals SET status = $2, decided_by = $3, decided_via = 'crm', decided_at = $4 WHERE id = $1`, [a.id, status, by, clock])
 const approve = async (id, revision = 1) => decide(await request(id, revision), 'approved')
 const mid = (id, revision = 1) => `<draft-${id}-r${revision}@mail.example>`
 const reserve = (id, revision = 1, account = RAKA) => crm.call('service', 'reserve_draft_send', id, revision, 'raka', 'admin', account, mid(id, revision))
@@ -311,7 +319,13 @@ test('an ordinary draft can be marked as the cold email before it is sent, and u
   await act(t.id, 'decline', { reason: 'We met at an event' })
   assert.deepEqual(await linked(), { cold_thread_id: null, cold_step: null })
   await approve(d.id)
-  assert.equal((await reserve(d.id)).state, 'reserved')             // an ordinary email again
+  await refused(reserve(d.id), /nothing shows that this person was in contact/, '23514')    // unmarking alone opens no way around the rules
+  await refused(crm.call('service', 'set_contact_basis', d.id, 'We met at an event', 'raka'), /only an admin/, '42501')
+  await crm.call('service', 'set_contact_basis', d.id, 'We met at an event', 'admin')
+  await refused(reserve(d.id), /this revision is not approved/)      // that approval was for the outreach address
+  await approve(d.id)
+  await refused(reserve(d.id), /belongs to another route/)          // and never from the outreach address
+  assert.equal((await reserve(d.id, 1, 'office@mail.example')).state, 'reserved')             // an ordinary email again
   const theirs = await person()
   await refused(propose(theirs, { draft_id: (await draft(theirs, null, { owner: 'adrian' })).id }, 'admin'), /sent as Raka/)
 })
@@ -576,6 +590,7 @@ test('the pilot assigns a company once, after the same review, and reports both 
   const colleague = { ...a.p, email: 'colleague@buyer.example' }
   const c = await crm.one('service', `INSERT INTO crm.contacts (user_id, full_name, email, company_id) VALUES ($1, 'Colleague', $2, $3) RETURNING id`, [a.p.lead.user_id, colleague.email, a.p.lead.company_id])
   colleague.lead = await crm.one('service', `INSERT INTO crm.leads (user_id, title, source_type, source_name, contact_id, company_id) VALUES ($1, 'Colleague', 'manual', 'manual', $2, $3) RETURNING *`, [a.p.lead.user_id, c.id, a.p.lead.company_id])
+  await crm.call('service', 'record_outreach_contact', { contact_id: c.id, source_url: 'https://buyer.example/team' }, 'raka')
   const t2 = await propose(colleague, { ...segment, country: 'SG', time_zone: 'Asia/Singapore' })
   await act(t2.id, 'confirm')
   for (const when of ['2027-07-19T03:00:00Z', '2027-07-23T03:00:00Z']) {

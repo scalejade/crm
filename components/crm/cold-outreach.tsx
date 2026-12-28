@@ -15,6 +15,7 @@ import {
 } from '@/lib/cold-outreach'
 import { Empty, FormDialog, Panel, type FormField, type FormSpec } from '@/components/crm/ui'
 import { DecisionButtons } from '@/components/crm/decision-buttons'
+import { answeredForm } from '@/components/crm/answered-form'
 import { COUNTRY_OPTIONS, optionsOf } from '@/components/crm/classification'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -154,12 +155,12 @@ function forms(t: ColdRow): Record<string, FormSpec> {
 
 const BUTTONS: Record<string, string> = {
   confirm: 'Confirm cold email', decline: 'Not a cold email', skip: 'Skip', postpone: 'Postpone', pause: 'Pause', resume: 'Resume',
-  archive: 'Archive', stop: 'Stop', reconsider: 'Write again…', mail: 'Record mail…',
+  archive: 'Archive', stop: 'Stop', reconsider: 'Write again…', mail: 'Record mail…', answered: 'They answered elsewhere',
 }
 /** Decisions that make sense now. The database checks them again. */
 function actionsFor(t: ColdRow): string[] {
   if (t.status === 'proposed') return ['confirm', ...(t.day0_at ? [] : ['decline']), 'stop', ...(t.day0_at ? ['mail'] : [])]
-  if (t.status === 'active') return ['skip', ...(t.next_step === 'first_email' ? [] : ['postpone']), 'pause', ...(t.day0_at ? ['archive', 'mail'] : []), 'stop'].filter(a => a !== 'skip' || t.next_step !== 'archive')
+  if (t.status === 'active') return ['skip', ...(t.next_step === 'first_email' ? [] : ['postpone']), 'pause', ...(t.day0_at ? ['archive', 'mail', 'answered'] : []), 'stop'].filter(a => a !== 'skip' || t.next_step !== 'archive')
   if (t.status === 'paused') return [...(t.reason_code === 'send_uncertain' || t.archived_at ? [] : ['resume']), ...(t.day0_at && !t.replied_at ? ['archive'] : []), 'mail', 'stop']
   if (t.status === 'archived') return [...(t.can_reconsider ? ['reconsider'] : []), 'mail']
   return []
@@ -202,7 +203,7 @@ function ColdCard({ t, onChange }: { t: ColdRow; onChange: () => void }) {
   const isAdmin = useIsAdmin()
   const [open, setOpen] = useState(false)
   const [form, setForm] = useState<FormSpec | null>(null)
-  const all = forms(t)
+  const all = { ...forms(t), answered: answeredForm(t) } as Record<string, FormSpec>
   const d = t.draft
   const words = d?.current.body.trim().split(/\s+/).length ?? 0
   const when = t.status === 'paused' ? t.resume_at : t.status === 'archived' ? t.reconsider_at : t.next_at
@@ -241,7 +242,8 @@ function ColdCard({ t, onChange }: { t: ColdRow; onChange: () => void }) {
             <p className="text-zinc-300 whitespace-pre-wrap max-h-64 overflow-y-auto">{d.current.body}</p>
           </div>
           <Rationale value={d.current.cold_rationale} />
-          {isAdmin && d.approval_id && <DecisionButtons approval={{ id: d.approval_id, revision: d.current_revision }} onDone={onChange} approveLabel="Approve this text" approved="Approved. It goes out in the recipient's working hours." />}
+          {isAdmin && d.approval_id && t.status === 'proposed' && <Link href="/dashboard/inbox?view=review" className="text-xs text-indigo-400 hover:underline">Confirm and approve in one step →</Link>}
+          {isAdmin && d.approval_id && t.status !== 'proposed' && <DecisionButtons approval={{ id: d.approval_id, revision: d.current_revision }} onDone={onChange} approveLabel="Approve this text" approved="Approved. It goes out in the recipient's working hours." />}
           {isAdmin && (
             <div className="flex gap-2">
               <Button size="sm" variant="outline" onClick={() => setForm(editForm(t))}>Edit text</Button>

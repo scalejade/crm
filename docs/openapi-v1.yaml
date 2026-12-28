@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ScaleJade CRM integration API
-  version: 1.3.0
+  version: 1.5.0
   description: >
     Contract between scalejade-crm and scalejade-agents. See docs/api-v1.md for rules,
     authentication and events. Bump `version` on any breaking change and verify
@@ -27,6 +27,11 @@ components:
       type: http
       scheme: bearer
       description: CRM_LARK_GATEWAY_TOKEN. Only for approval decisions.
+    bulkoSignature:
+      type: apiKey
+      in: header
+      name: Bulko-Signature
+      description: "`t=<unix seconds>,v1=<hex HMAC-SHA256 of t.rawBody>` with BULKO_WEBHOOK_SECRET. Opens POST /webhooks/bulko and nothing else."
     userToken:
       type: http
       scheme: bearer
@@ -62,6 +67,35 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    OutreachState:
+      type: object
+      properties:
+        paused: { type: boolean }
+        paused_by: { type: [string, 'null'] }
+        pause_reason: { type: [string, 'null'] }
+        draft_preparation: { type: boolean }
+        routes:
+          type: array
+          items:
+            type: object
+            properties:
+              key: { type: string }
+              purpose: { type: string, enum: [correspondence, prospecting] }
+              mode: { type: string, enum: ['off', controlled_test, live] }
+              paused: { type: boolean }
+              version: { type: integer, description: 'Changes with the provider, server, domain, mailbox, inbox mode or a sender. Approvals and evidence belong to one version.' }
+              provider: { type: [string, 'null'], description: Who sends }
+              smtp_host: { type: [string, 'null'], description: 'The sending server. When set, every reservation has to carry a matching `transport`.' }
+              sender_domain: { type: [string, 'null'] }
+              inbound_provider: { type: [string, 'null'], description: Who runs the mailbox that receives }
+              mailbox: { type: [string, 'null'] }
+              inbox_mode: { type: string, enum: [dedicated, shared], description: 'shared: the mailbox ordinary mail arrives in, by explicit choice' }
+              daily_limit: { type: integer }
+              senders:
+                type: array
+                items:
+                  type: object
+                  properties: { owner: { type: string }, address: { type: string }, reply_to: { type: string }, display_name: { type: [string, 'null'] }, signature: { type: [string, 'null'] } }
     Error:
       type: object
       required: [error]
@@ -332,7 +366,7 @@ paths:
           description: Features
           content:
             application/json:
-              schema: { type: object, properties: { data: { type: object, properties: { draft_send_phases: { type: boolean }, cold_follow_ups: { type: boolean, description: Follows the switch in Settings } } } } }
+              schema: { type: object, properties: { data: { type: object, properties: { draft_send_phases: { type: boolean }, cold_follow_ups: { type: boolean, description: Follows the switch in Settings }, outreach_gate: { type: boolean, description: This CRM checks routes, evidence and pauses on every send }, split_transport: { type: boolean, description: 'One provider sends and another mailbox receives; reservations carry `transport`' }, delivery_reports: { type: boolean, description: Signed provider events are stored and applied } } } } }
         default: { $ref: '#/components/responses/Error' }
 
   /intake/website:
@@ -835,7 +869,7 @@ paths:
       parameters: [{ $ref: '#/components/parameters/Actor' }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ColdMail' } } } }
       responses:
-        '200': { description: 'matched false, or the thread and whether the message was new', content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '200': { description: 'matched false (with `held`: outreach to that company that now waits, or `suppressed`), or the thread, its owner, whether the message was new, and `ambiguous` when a person has to decide what it means', content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
         default: { $ref: '#/components/responses/Error' }
 
   /cold-outreach/settings:
@@ -887,6 +921,341 @@ paths:
         '200': { description: The changed part, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
         default: { $ref: '#/components/responses/Error' }
 
+  /drafts/{id}/basis:
+    post:
+      summary: Record how the recipient already knows us (signed-in admins)
+      security:
+        - userToken: []
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [basis], properties: { basis: { type: string, minLength: 10 } } } } } }
+      responses:
+        '200': { description: The draft, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach:
+    get:
+      summary: Whether sending is on, per route. No buyer data.
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200': { description: State, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/OutreachState' } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach/pause:
+    post:
+      summary: Stop sending, or resume it (admins only)
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paused]
+              properties:
+                paused: { type: boolean }
+                route: { type: string, description: Leave out for every route }
+                reason: { type: string }
+      responses:
+        '200': { description: State, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/OutreachState' } } } } } }
+        '403': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach/health:
+    post:
+      summary: The agent service reports whether it could read each mailbox
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mailboxes]
+              properties:
+                mailboxes:
+                  type: array
+                  maxItems: 10
+                  items:
+                    type: object
+                    required: [route_key, ok]
+                    properties:
+                      route_key: { type: string }
+                      ok: { type: boolean }
+                      error_code: { type: string, description: A code, never a message from the server }
+                      unsettled: { type: integer }
+                      oldest_unprocessed_at: { type: string, format: date-time }
+                      outbound: { type: object, required: [ok], description: Whether the login at the sending server works. Only after it was tried., properties: { ok: { type: boolean }, error_code: { type: string } } }
+                      setup:
+                        type: object
+                        required: [senders]
+                        description: How the agent service is set up. Compared with the route; no credentials.
+                        properties:
+                          smtp_host: { type: string }
+                          mailbox: { type: string }
+                          inbox_mode: { type: string, enum: [dedicated, shared] }
+                          senders: { type: array, items: { type: object, properties: { owner: { type: string }, address: { type: string }, from_name: { type: string }, reply_to: { type: string } } } }
+      responses:
+        '200': { description: State, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/OutreachState' } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach/summary:
+    get:
+      summary: How much waits for a decision, never who
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200':
+          description: Counts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      conversations: { type: integer }
+                      first_contacts: { type: integer }
+                      follow_ups: { type: integer }
+                      held: { type: integer }
+                      exceptions: { type: integer }
+                      oldest_at: { type: [string, 'null'], format: date-time }
+                      fingerprint: { type: string, description: Changes when the list changes }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach/review:
+    get:
+      summary: Every email waiting for a decision, in order. For people.
+      security:
+        - userToken: []
+      responses:
+        '200': { description: Queue, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach/events:
+    get:
+      summary: Delivery reports, what failed and what is missing. For people.
+      security:
+        - userToken: []
+      responses:
+        '200': { description: 'Webhook status, open events and counts', content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      summary: Enter a report that only shows in the provider's dashboard (signed-in admins)
+      security:
+        - userToken: []
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, address]
+              properties:
+                type: { type: string, enum: [delivered, bounced, complained, unsubscribed] }
+                address: { type: string }
+                bounce_type: { type: string, enum: [hard, soft, block, expired] }
+                message_id: { type: string }
+                occurred_at: { type: string, format: date-time }
+      responses:
+        '201': { description: The stored event and what became of it, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach/events/{id}:
+    post:
+      summary: Replay a report that failed or matched nothing, or set it aside (signed-in admins)
+      security:
+        - userToken: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [action], properties: { action: { type: string, enum: [replay, dismiss] }, reason: { type: string, description: Required to dismiss } } }
+      responses:
+        '200': { description: The new state, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /webhooks/bulko:
+    post:
+      summary: Bulko reports a delivery, bounce, complaint or unsubscribe
+      description: >
+        The signature covers the exact bytes and is valid for five minutes. An event is stored once per `id` and applied in the
+        same transaction. 200 means stored, also for a repeat, a test event and an event nothing could be done with.
+        Bulko tries again after any other answer. Its schema: https://bulko.io/en/kb/api/webhooks/
+      security:
+        - bulkoSignature: []
+      parameters:
+        - { name: Bulko-Event, in: header, required: true, schema: { type: string } }
+        - { name: Bulko-Event-Id, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, type, data]
+              properties:
+                id: { type: string }
+                type: { type: string }
+                created_at: { type: string }
+                data:
+                  type: object
+                  properties:
+                    email: { type: string }
+                    source: { type: string, enum: [campaign, smtp, link] }
+                    message_id: { type: [string, 'null'] }
+                    bounce_type: { type: [string, 'null'], enum: [hard, soft, block, expired, null] }
+                    suppressed: { type: boolean }
+                    timestamp: { type: string }
+                    test: { type: boolean }
+      responses:
+        '200': { description: Stored, content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { received: { type: boolean }, duplicate: { type: boolean }, state: { type: string, enum: [applied, ignored, unmatched, failed, dismissed] } } } } } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach/candidates:
+    get:
+      summary: Qualified leads that may get one first draft today
+      parameters: [{ $ref: '#/components/parameters/Actor' }]
+      responses:
+        '200':
+          description: Candidates, and the others counted by reason
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      enabled: { type: boolean }
+                      candidates:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            lead_id: { type: string, format: uuid }
+                            contact_id: { type: string, format: uuid }
+                            country: { type: string }
+                            time_zone: { type: string }
+                            segment: { type: string }
+                      held: { type: object, additionalProperties: { type: integer } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach/contacts:
+    post:
+      summary: Record where a business address was found
+      parameters: [{ $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contact_id]
+              properties:
+                contact_id: { type: string, format: uuid }
+                address: { type: string }
+                basis: { type: string, enum: [published_business, permission, introduced], description: Agents may only use published_business }
+                source_url: { type: string }
+                permission: { type: string }
+                verified_at: { type: string, format: date-time }
+      responses:
+        '200': { description: The recorded source, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '403': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach/weekly:
+    get:
+      summary: Outreach counts per country and segment
+      parameters:
+        - { $ref: '#/components/parameters/Actor' }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        '200': { description: Counts. null is unknown., content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach/readiness:
+    get:
+      summary: Every requirement with evidence, problem, owner and fix. For people.
+      security:
+        - userToken: []
+      responses:
+        '200': { description: Readiness, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /outreach/settings:
+    patch:
+      summary: Change exactly one of route, mode, check, market or control (signed-in admins)
+      security:
+        - userToken: []
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              maxProperties: 1
+              properties:
+                route:
+                  type: object
+                  required: [key]
+                  properties:
+                    key: { type: string }
+                    provider: { type: string }
+                    smtp_host: { type: string, description: Naming it makes this a split route }
+                    sender_domain: { type: string }
+                    inbound_provider: { type: string }
+                    inbox_mode: { type: string, enum: [dedicated, shared] }
+                    mailbox: { type: string }
+                    senders: { type: array, items: { type: object, required: [owner, address], properties: { owner: { type: string }, address: { type: string }, reply_to: { type: string }, display_name: { type: string }, signature: { type: string } } } }
+                    test_recipients: { type: array, items: { type: string } }
+                    daily_limit: { type: integer, minimum: 1, maximum: 500 }
+                    min_gap_minutes: { type: integer, minimum: 0, maximum: 240 }
+                    approval_days: { type: integer, minimum: 1, maximum: 30 }
+                mode:
+                  type: object
+                  required: [route, mode]
+                  properties: { route: { type: string }, mode: { type: string, enum: ['off', controlled_test, live] }, reason: { type: string } }
+                check:
+                  type: object
+                  required: [route_key, key, status, basis, evidence]
+                  properties:
+                    route_key: { type: string }
+                    key: { type: string, enum: [provider_terms, sender_identity, spf, dkim, dmarc, auth_received, reply_test, bounce_test, optout_test, lark_approval, sender_consent, receiving_terms, direct_reply] }
+                    status: { type: string, enum: [pass, fail] }
+                    basis: { type: string, enum: [document, dns, received_message, observed, simulated] }
+                    evidence: { type: string }
+                    source_url: { type: string }
+                    expires_at: { type: string, format: date-time }
+                market:
+                  type: object
+                  required: [country, status]
+                  properties:
+                    country: { type: string }
+                    status: { type: string, enum: [unreviewed, allowed, blocked] }
+                    requires_permission: { type: boolean }
+                    conditions: { type: string }
+                    sources: { type: array, items: { type: string } }
+                    expires_at: { type: string, format: date-time }
+                control:
+                  type: object
+                  properties: { draft_preparation: { type: boolean }, drafts_per_day: { type: integer }, max_waiting: { type: integer }, pilot_plan: { type: array, items: { type: object } } }
+      responses:
+        '200': { description: The changed part, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '403': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
   /drafts/{id}/revisions:
     post:
       summary: Save new immutable revision (expires older approvals)
@@ -927,6 +1296,11 @@ paths:
                 sent_at: { type: string, format: date-time, description: Without phase }
                 provider_account: { type: string, description: Sender address. Required to reserve. }
                 provider_message_id: { type: string, description: Required with phase. A new value for each attempt. }
+                transport:
+                  type: object
+                  description: With reserve. How the email is about to leave; required on a route with a sending server.
+                  properties: { smtp_host: { type: string }, mailbox: { type: string }, inbox_mode: { type: string }, from_name: { type: string }, reply_to: { type: string }, route_version: { type: integer } }
+                code: { type: string, enum: [recipient_suppressed, policy_rejected], description: With finalize and outcome failed. What the sending server refused. }
                 reservation_id: { type: string, format: uuid, description: Required to finalize }
                 outcome: { type: string, enum: [accepted, failed, uncertain], description: Required to finalize }
                 occurred_at: { type: string, format: date-time, description: Required to finalize }
@@ -935,7 +1309,7 @@ paths:
         '200':
           description: The draft (without phase) or the attempt (with phase)
           content: { application/json: { schema: { type: object, properties: { data: { oneOf: [{ $ref: '#/components/schemas/SendAttempt' }, { type: object }] } } } } }
-        '425': { description: 'Cold email: approved, but not now. details is the time to try again. Keep the approval.' }
+        '425': { description: 'Approved, but not now. details is the time to try again, hint the reason (paused, mailbox, limit, spacing). Keep the approval.' }
         '409': { description: 'Another attempt is open, or this one already ended differently' }
         '422': { description: 'Refused: not approved, older revision, opted out, or the attempt does not match' }
         default: { $ref: '#/components/responses/Error' }
@@ -1029,6 +1403,10 @@ paths:
                 revision: { type: integer }
                 comment: { type: string }
                 lark_user_id: { type: string, description: Required with larkGatewayToken }
+                confirm_cold:
+                  type: object
+                  description: Also confirms a proposed cold email, in the same transaction. Refused for any other draft.
+                  properties: { country: { type: string }, time_zone: { type: string } }
       responses:
         '200': { description: Decided (or replay of the same decision), content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
         '403': { $ref: '#/components/responses/Error' }

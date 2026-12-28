@@ -14,6 +14,11 @@ export const POST = route('outbox.dispatch', async (req) => {
   const secret = process.env.AGENT_EVENTS_SECRET
   if (!target || !secret) throw new ApiError(500, 'AGENT_EVENTS_URL and AGENT_EVENTS_SECRET must be set')
 
+  // Delivery reports that failed get another try first, so what they stop is among the events below. A problem
+  // here is visible in the readiness page and never keeps the other events back.
+  const { error: reportsError } = await db().rpc('run_provider_events')
+  if (reportsError) console.error(`[api/v1 outbox.dispatch] delivery reports ${reportsError.code ?? 'unknown'}`)
+
   const { data: events, error } = await db().from('outbox_events').select('*')
     .is('delivered_at', null).lte('next_attempt_at', new Date().toISOString())
     .order('id').limit(50)

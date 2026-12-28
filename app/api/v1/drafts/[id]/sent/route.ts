@@ -1,7 +1,8 @@
 import type { NextRequest } from 'next/server'
-import { authenticate, db, dbError, readJson, requireFields, requireInt, route, ApiError, isApprover, type Caller } from '@/lib/api-v1'
+import { authenticate, db, dbError, readJson, pick, requireFields, requireInt, route, ApiError, isApprover, type Caller } from '@/lib/api-v1'
 
 type Body = Record<string, unknown>
+const SEND_CODES = ['recipient_suppressed', 'policy_rejected']
 interface Attempt {
   id: string; state: string; draft_id: string; revision: number; provider_message_id: string
   recipients: string[]; activity_id: string | null; reserved_at: string; finalized_at: string | null
@@ -16,10 +17,16 @@ const view = (a: Attempt) => ({
 async function reserve(id: string, caller: Caller, body: Body) {
   if (caller.kind !== 'service') throw new ApiError(403, 'Only the agent service reserves a send')
   requireFields(body, 'provider_account', 'provider_message_id')
-  const { data, error } = await db().rpc('reserve_draft_send', {
+  const p = {
     p_draft_id: id, p_revision: requireInt(body.revision, 'revision'), p_actor: caller.actor, p_initiator: caller.initiator,
     p_provider_account: String(body.provider_account), p_provider_message_id: String(body.provider_message_id),
-  })
+  }
+  // How the email is about to leave. A route that names its sending server compares every field.
+  const t = body.transport
+  if (t !== undefined && (!t || typeof t !== 'object' || Array.isArray(t))) throw new ApiError(422, 'transport must be an object')
+  const { data, error } = t
+    ? await db().rpc('reserve_split_send', { ...p, p_transport: pick(t as Body, ['smtp_host', 'mailbox', 'inbox_mode', 'from_name', 'reply_to', 'route_version']) })
+    : await db().rpc('reserve_draft_send', p)
   if (error) throw dbError(error)
   return { body: { data: view(data as unknown as Attempt) } }
 }
@@ -28,10 +35,13 @@ async function reserve(id: string, caller: Caller, body: Body) {
 async function finalize(id: string, caller: Caller, body: Body) {
   requireFields(body, 'reservation_id', 'provider_message_id', 'outcome', 'occurred_at')
   if (Number.isNaN(Date.parse(String(body.occurred_at)))) throw new ApiError(422, 'occurred_at must be an ISO time')
+  // Two refusals of the sending server mean something for the recipient or the text (setup.sql, 11.3).
+  if (body.code !== undefined && (body.outcome !== 'failed' || !SEND_CODES.includes(body.code as string))) throw new ApiError(422, `code goes with outcome failed and is one of ${SEND_CODES.join(', ')}`)
+  const detail = body.code ? `[${body.code}] ${body.detail ?? ''}`.trim() : typeof body.detail === 'string' ? body.detail.replace(/^\[/, '(') : null
   const { data, error } = await db().rpc('finalize_draft_send', {
     p_reservation: body.reservation_id, p_draft_id: id, p_revision: requireInt(body.revision, 'revision'),
     p_provider_message_id: body.provider_message_id, p_actor: caller.actor, p_outcome: body.outcome,
-    p_at: body.occurred_at, p_detail: body.detail ?? null, p_person: caller.kind === 'human',
+    p_at: body.occurred_at, p_detail: detail, p_person: caller.kind === 'human',
   })
   if (error) throw dbError(error)
   return { body: { data: view(data as unknown as Attempt) } }

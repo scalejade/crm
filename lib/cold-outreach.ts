@@ -19,7 +19,7 @@ export const COLD_REASONS: Record<string, string> = {
   reply_unclear: 'Reply to read', out_of_office: 'Out of office', absence_unclear: 'Automatic reply, date unclear',
   no_response: 'No response', positive_reply: 'Positive reply', conversation: 'Now a conversation', rejected: 'Declined',
   reconnect_later: 'Later date', opt_out: 'Opted out', hard_bounce: 'Address bounced', complaint: 'Spam complaint',
-  duplicate: 'Duplicate contact', not_cold: 'Not a cold email', first_email_dropped: 'First email dropped',
+  provider_refused: 'Provider refused the text', provider_suppressed: 'Provider refuses the address', duplicate: 'Duplicate contact', not_cold: 'Not a cold email', first_email_dropped: 'First email dropped',
 }
 
 export const COLD_MAIL_KINDS = ['reply', 'opt_out', 'auto_reply', 'bounce', 'delivery_problem', 'complaint'] as const

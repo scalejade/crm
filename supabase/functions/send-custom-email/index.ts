@@ -44,6 +44,17 @@ Deno.serve(async (req: Request) => {
       })
     }
 
+    // This mailer knows no approvals and no threads, so it may not reach somebody who opted out, is in a cold
+    // email thread or never contacted us (setup.sql, Part 10). No answer from the database means no email.
+    const { data: blocked, error: gateError } = await supabase.schema('crm')
+      .rpc('mailer_block_reason', { p_recipients: String(to).split(',').map(email => ({ email: email.trim() })), p_scheduled: false })
+    if (gateError || blocked) {
+      return new Response(JSON.stringify({ error: `Not sent: ${blocked ?? 'the recipient could not be checked'}` }), {
+        status: 422,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
     // Resolve SMTP: smtpOverride (test send) → user's saved config → env vars
     let smtpHost: string
     let smtpPort: number

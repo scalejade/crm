@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ColdSettings } from '@/components/crm/cold-settings'
+import { OutreachSettings } from '@/components/crm/outreach-settings'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Select } from '@/components/ui/select'
 import { RowActions } from '@/components/ui/dropdown-menu'
@@ -763,13 +764,14 @@ function SidebarTab() {
 export default function SettingsPage() {
   const isAdmin = useIsAdmin()
   return (
-    <div className="p-6 max-w-4xl mx-auto">
+    <div className="p-4 sm:p-6 max-w-4xl mx-auto">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-zinc-100">Settings</h1>
         <p className="text-zinc-400 text-sm mt-1">Manage users and configure your email settings</p>
       </div>
 
       <Tabs defaultValue="users">
+        <div className="overflow-x-auto">
         <TabsList>
           <TabsTrigger value="users" className="flex items-center gap-1.5">
             <Users className="w-3.5 h-3.5" /> Users
@@ -797,6 +799,7 @@ export default function SettingsPage() {
             </TabsTrigger>
           )}
         </TabsList>
+        </div>
 
         <TabsContent value="users">
           <UsersTab />
@@ -820,6 +823,7 @@ export default function SettingsPage() {
         )}
         {isAdmin && (
           <TabsContent value="cold">
+            <OutreachSettings />
             <ColdSettings />
           </TabsContent>
         )}

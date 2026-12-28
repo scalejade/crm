@@ -1,9 +1,10 @@
 // Replays docs/contract-fixtures.json against a running CRM and compares every answer.
 //
 //   CRM_URL=http://127.0.0.1:3400 CRM_API_TOKEN=… CRM_WEBSITE_INTAKE_TOKEN=… CRM_LARK_GATEWAY_TOKEN=… \
-//   CRM_HUMAN_TOKEN=<admin access token> CRM_ADMIN_KEY=admin node tests/contract-check.mjs
+//   CRM_HUMAN_TOKEN=<admin access token> BULKO_WEBHOOK_SECRET=… CRM_ADMIN_KEY=admin node tests/contract-check.mjs
 //
 // It creates records, so it refuses anything but a local address. Use an empty throwaway database.
+import { createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 const env = process.env
@@ -18,10 +19,15 @@ const saved = {}
 const fill = v => typeof v === 'string' ? v.replace(/\{\{(\w+)\}\}/g, (_, k) => saved[k] ?? `<missing ${k}>`)
   : Array.isArray(v) ? v.map(fill) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v
 
-function headers({ auth, idempotency_key }) {
+function headers({ auth, idempotency_key, body }) {
   const h = { 'content-type': 'application/json' }
   const [kind, actor] = auth.split(':')
   const token = { agent: env.CRM_API_TOKEN, website: env.CRM_WEBSITE_INTAKE_TOKEN, lark: env.CRM_LARK_GATEWAY_TOKEN, human: env.CRM_HUMAN_TOKEN }[kind]
+  if (kind === 'bulko') {
+    const t = Math.floor(Date.now() / 1000) - (actor === 'stale' ? 360 : 0)
+    const v1 = createHmac('sha256', actor === 'wrong' ? 'whsec_other' : env.BULKO_WEBHOOK_SECRET ?? '').update(`${t}.${JSON.stringify(body)}`).digest('hex')
+    return { ...h, 'bulko-signature': `t=${t},v1=${v1}`, 'bulko-event': body.type, 'bulko-event-id': body.id }
+  }
   if (token) h.authorization = `Bearer ${token}`
   if (actor) Object.assign(h, { 'x-actor': actor, 'x-initiator': env.CRM_ADMIN_KEY ?? 'admin' })
   if (idempotency_key) h['idempotency-key'] = idempotency_key
