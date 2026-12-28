@@ -10,6 +10,7 @@ import { BriefEditor, BriefSummary, ClassificationFields, classificationOf, clas
 import { costSpec, timeSpec } from '@/components/crm/deal-money'
 import { FormDialog, Spinner, type FormSpec } from '@/components/crm/ui'
 import { callV1 } from '@/lib/v1-client'
+import { deleteBlocker, erasedWith, leadFacts } from '@/lib/lead-delete'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -17,7 +18,7 @@ import { Select, type SelectOption } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
-import { Loader2, Plus, ExternalLink, Search } from 'lucide-react'
+import { Loader2, Plus, ExternalLink, Search, Trash2 } from 'lucide-react'
 
 const FIELD = 'h-9 rounded-lg border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-indigo-500'
 const SOURCE_TYPES = ['manual', 'event', 'forwarded_brief', 'import', 'inbound', 'marketplace', 'procurement', 'community', 'referral', 'discovery', 'other']
@@ -166,8 +167,77 @@ function LeadEffort({ lead }: { lead: Row }) {
   )
 }
 
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** Delete a lead for good, for admins. Shows what goes with it, or why it has to stay. */
+function DeleteLead({ lead, onDeleted }: { lead: Row; onDeleted: () => void }) {
+  const [asking, setAsking] = useState(false)
+  return (
+    <section className="border-t border-zinc-800 pt-4">
+      <Button size="sm" variant="ghost" className="text-red-400 hover:text-red-300" onClick={() => setAsking(true)}>
+        <Trash2 className="w-3.5 h-3.5" /> Delete lead
+      </Button>
+      <Dialog open={asking} onOpenChange={setAsking}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle className="pr-6">Delete “{lead.title}”?</DialogTitle></DialogHeader>
+          <ConfirmDelete lead={lead} onCancel={() => setAsking(false)} onDeleted={onDeleted} />
+        </DialogContent>
+      </Dialog>
+    </section>
+  )
+}
+
+function ConfirmDelete({ lead, onCancel, onDeleted }: { lead: Row; onCancel: () => void; onDeleted: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const { data, error } = useLoad(useCallback(async () => {
+    const facts = await leadFacts(db(), lead.id)
+    if (!facts) throw new Error('it no longer exists')
+    return { blocker: deleteBlocker(facts, Date.now()), erased: erasedWith(facts) }
+  }, [lead.id]))
+  const remove = async () => {
+    setBusy(true)
+    try {
+      await callV1(`/leads/${lead.id}`, { expected_version: lead.version }, 'DELETE')
+      toast.success('Lead deleted'); onDeleted()
+    } catch (e) { toast.error((e as Error).message); setBusy(false) }
+  }
+  if (error) return <p className="text-sm text-red-400">The lead could not be checked: {error}</p>
+  if (!data) return <Spinner />
+  const { blocker, erased } = data
+  return (
+    <div className="space-y-4 text-sm text-zinc-300">
+      {blocker ? <p className="text-amber-400">{blocker}</p> : (
+        <>
+          <div>
+            <p>This also erases:</p>
+            <ul className="list-disc pl-5 mt-1 text-zinc-400">
+              <li>{plural(erased.evidence, 'piece', 'pieces')} of evidence</li>
+              <li>{plural(erased.activities, 'message or activity', 'messages and activities')}</li>
+              <li>{plural(erased.follow_ups, 'follow-up')}</li>
+              <li>{plural(erased.drafts, 'draft')} with {erased.drafts === 1 ? 'its' : 'their'} approvals{erased.sent > 0 && `, ${erased.sent} of them sent`}</li>
+            </ul>
+          </div>
+          <p className="text-xs text-zinc-400">
+            The company, the contact and any opt-out stay{(lead.website_enquiries ?? []).length > 0 && ', and so does the website enquiry'}.
+            If an agent finds the same listing again, it comes back as a new lead. To prevent that, use Decision → Skip.
+          </p>
+          <p className="font-medium text-zinc-200">This cannot be undone.</p>
+        </>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button variant="ghost" onClick={onCancel}>{blocker ? 'Close' : 'Cancel'}</Button>
+        {!blocker && (
+          <Button variant="destructive" onClick={remove} disabled={busy}>
+            {busy && <Loader2 className="w-4 h-4 animate-spin" />} Delete lead
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /** Lead details: source, qualification, evidence, decision and conversion. */
-function LeadDetails({ lead, onDone }: { lead: Row; onDone: () => void }) {
+function LeadDetails({ lead, onDone, onDeleted }: { lead: Row; onDone: () => void; onDeleted: () => void }) {
   const [decision, setDecision] = useState('')
   const [reason, setReason] = useState('')
   const [next, setNext] = useState({ action: '', at: '' })
@@ -293,6 +363,8 @@ function LeadDetails({ lead, onDone }: { lead: Row; onDone: () => void }) {
         )}
         {isAdmin && <LeadEffort lead={lead} />}
       </section>
+
+      {isAdmin && <DeleteLead lead={lead} onDeleted={onDeleted} />}
     </div>
   )
 }
@@ -386,7 +458,7 @@ function LeadsView() {
           {open && (
             <>
               <DialogHeader><DialogTitle className="pr-6">{open.title}</DialogTitle></DialogHeader>
-              <LeadDetails key={`${open.id}-${open.version}`} lead={open} onDone={load} />
+              <LeadDetails key={`${open.id}-${open.version}`} lead={open} onDone={load} onDeleted={() => { setOpenId(null); load() }} />
             </>
           )}
         </DialogContent>

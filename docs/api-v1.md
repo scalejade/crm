@@ -96,6 +96,7 @@ These hold for UI edits too, not only API calls.
 | Read one lead | `GET /leads/{id}` | The exact lead, any age, with evidence, contact, company, website enquiry, `suppression {suppressed, scope, since}` and `deal`. A merged id returns the kept lead with `resolved_from`. Use this for a late reply, never the list. |
 | List leads | `GET /leads?status=&owner=` | The newest, at most 200 |
 | Qualify lead | `PATCH /leads/{id}` | `expected_version`, and `decision` + `decision_reason` (pursue / research / monitor / skip) |
+| Delete lead | `DELETE /leads/{id}` | Signed-in admins only; the service token gets `403`. `{expected_version}`. Erases the lead with its evidence, activities, follow-ups and drafts; the company, contact and opt-outs stay. `422` when it became a deal, has costs or hours, is or was in cold outreach (unless that was stopped), or has an email on its way. |
 | Convert lead | `POST /leads/{id}/convert` | Signed-in people only; the service token gets `403`. Creates a deal, and a repeat returns the same one. Earlier activities, follow-ups and drafts move to it. |
 | Deal context | `GET /deals/{id}/context` | Deal, participants, lead and evidence, latest activities, open follow-ups, current drafts, assessments, proposals, stage history, delivery handoff, `version` |
 | Change deal | `PATCH /deals/{id}` | `expected_version`, any of `stage, owner, next_action, next_review_at, waiting_reason, forecast_status, closed_reason, value, value_status, currency, …`, any classification field, `reason`, `cancel_previous_owner_outreach` |

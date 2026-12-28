@@ -100,6 +100,16 @@ the visitor chose and wrote, their budget in their own words, and the page they 
 
 Turning a lead into a deal is your decision. The agents can recommend it, but only a signed-in person can do it.
 
+### Remove a lead
+
+For a real lead you don't want, choose **Decision → Skip**. The lead and its history stay, and the agents don't add the same listing again.
+
+For a test or a mistake, admins can delete it: open the lead and click **Delete lead** at the bottom. The CRM shows what goes with it and asks
+you to confirm. This cannot be undone. The company, the contact and any opt-out stay.
+
+A lead has to stay when it became a deal, has costs or hours recorded, was sent cold emails that ended without an answer, or has an email on its
+way. Stop active cold outreach first.
+
 ### Emails the agents send
 
 When you approve an email that an agent wrote, the agent service sends it from that agent's address, normally within two minutes. Until then

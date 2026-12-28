@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server'
 import { authenticate, audit, db, dbError, pick, readJson, requireInt, route, ApiError } from '@/lib/api-v1'
 import { CLASSIFICATION_FIELDS } from '@/lib/commercial'
+import { deleteBlocker, erasedWith, HAS_MONEY, leadFacts, refusedForMoney } from '@/lib/lead-delete'
 import { readLead } from '@/lib/lead-view'
 
 const EDITABLE = [
@@ -60,5 +61,37 @@ export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/v1/leads/[
     }
     await audit(caller, 'lead', id, 'update', patch, body.reason as string | undefined)
     return { body: { data } }
+  })(req)
+}
+
+/**
+ * Delete a lead with its evidence, activities, follow-ups and drafts. Admins only, never an agent.
+ * The company, the contact and any opt-out stay. One statement, so it goes completely or not at all.
+ */
+export async function DELETE(req: NextRequest, ctx: RouteContext<'/api/v1/leads/[id]'>) {
+  const { id } = await ctx.params
+  return route('leads.delete', async () => {
+    const caller = await authenticate(req)
+    if (caller.kind !== 'human' || !caller.canApprove) throw new ApiError(403, 'Only an admin can delete a lead')
+    const expected = requireInt((await readJson(req)).expected_version, 'expected_version')
+    const facts = await leadFacts(db(), id).catch(e => { throw dbError(e) })
+    if (!facts) throw new ApiError(404, 'Lead not found')
+    const blocker = deleteBlocker(facts, Date.now())
+    if (blocker) throw new ApiError(422, blocker)
+
+    const { data, error } = await db().from('leads').delete().eq('id', id).eq('version', expected).is('deal_id', null).select('id').maybeSingle()
+    // Costs and hours are not readable here; their foreign keys refuse the delete.
+    if (error && refusedForMoney(error)) throw new ApiError(422, HAS_MONEY)
+    if (error) throw dbError(error)
+    if (!data) throw new ApiError(409, 'This lead changed in the meantime. Refresh and try again.')
+
+    const erased = erasedWith(facts)
+    const { title, status, source_name } = facts.lead
+    await audit(caller, 'lead', id, 'delete', { title, status, source_name, erased })
+    // An open question whether this lead is a duplicate has nothing left to decide.
+    const { error: reviewErr } = await db().from('duplicate_reviews').delete()
+      .eq('entity', 'lead').eq('status', 'open').or(`record_a.eq.${id},record_b.eq.${id}`)
+    if (reviewErr) console.error('duplicate_reviews cleanup failed', reviewErr)
+    return { body: { data: { id, erased } } }
   })(req)
 }

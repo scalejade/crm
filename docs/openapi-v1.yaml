@@ -501,6 +501,26 @@ paths:
         '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
         '409': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
+    delete:
+      summary: Delete a lead (signed-in admins only)
+      description: >
+        Erases the lead with its evidence, activities, follow-ups and drafts. The company, contact and opt-outs stay.
+        422 when it became a deal, has costs or hours, is or was in cold outreach that was not stopped, or has an email on its way.
+      security: [{ userToken: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: { type: integer }
+      responses:
+        '200': { description: Deleted, content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
 
   /leads/{id}/convert:
     post:
