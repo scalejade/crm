@@ -4,8 +4,8 @@
 -- Run after 004-outreach-readiness.sql. A clean install only needs setup.sql, which contains the same
 -- statements; tests/schema.test.mjs checks that both paths end in the same schema.
 --
--- Additive and safe to re-run, in one transaction. It adds three tables, eighteen nullable columns and one
--- with a default, five triggers, and replaces nine functions of 003 and 004. No existing record is changed.
+-- Additive and safe to re-run, in one transaction. It adds three tables, nineteen nullable columns and three
+-- with a default, five triggers, and replaces ten functions of 003 and 004. No existing record is changed.
 --
 -- What is different the moment it has run: the older mailer refuses an address the CRM does not know, also
 -- when a person presses send. An outreach route keeps its mode and its settings; naming a sending server
@@ -18,7 +18,7 @@ BEGIN;
 -- ═════════════════════════════════════════════════════════════════════════════
 -- PART 11 · Split transport (one provider sends, another mailbox receives)
 --
---   11.1 A route names its way out and its way in separately
+--   11.1 A route names its way out and its way in separately; every agent has a sender identity of its own
 --   11.2 Addresses that must not be written to, whoever told us
 --   11.3 What an approval and a send are bound to
 --   11.4 Answers: who wrote, and to which of our emails
@@ -55,9 +55,14 @@ ALTER TABLE crm.outreach_routes DROP CONSTRAINT IF EXISTS outreach_routes_shared
 ALTER TABLE crm.outreach_routes ADD CONSTRAINT outreach_routes_shared
   CHECK (inbox_mode = 'dedicated' OR (smtp_host IS NOT NULL AND inbound_provider IS NOT NULL AND sender_domain IS NOT NULL AND mailbox IS NOT NULL));
 
--- The name a buyer sees. The role that writes stays `owner`; it does not become this person.
+-- The name and signature a buyer sees: those of the agent that writes, who says that it is an AI.
 ALTER TABLE crm.outreach_senders ADD COLUMN IF NOT EXISTS display_name TEXT;
 ALTER TABLE crm.outreach_senders ADD COLUMN IF NOT EXISTS signature    TEXT;
+-- One row per agent. An identity is no permission: it starts switched off, and only an agent that may write
+-- cold emails can be switched on.
+ALTER TABLE crm.outreach_senders ADD COLUMN IF NOT EXISTS enabled      BOOLEAN NOT NULL DEFAULT true;
+-- Addresses of the sending domain that no agent may use, such as the founder's and the general one.
+ALTER TABLE crm.outreach_routes ADD COLUMN IF NOT EXISTS reserved_addresses TEXT[] NOT NULL DEFAULT '{}';
 ALTER TABLE crm.outreach_senders DROP CONSTRAINT IF EXISTS outreach_senders_identity;
 ALTER TABLE crm.outreach_senders ADD CONSTRAINT outreach_senders_identity
   CHECK (coalesce(display_name, 'x') ~ '^[^"<>@,;:\\[:cntrl:]]{1,80}$' AND length(coalesce(signature, '')) <= 400);
@@ -65,7 +70,9 @@ ALTER TABLE crm.outreach_senders ADD CONSTRAINT outreach_senders_identity
 ALTER TABLE crm.outreach_checks DROP CONSTRAINT IF EXISTS outreach_checks_key_check;
 ALTER TABLE crm.outreach_checks ADD CONSTRAINT outreach_checks_key_check
   CHECK (key IN ('provider_terms', 'sender_identity', 'spf', 'dkim', 'dmarc', 'auth_received', 'reply_test', 'bounce_test', 'optout_test', 'lark_approval',
-                 'sender_consent', 'receiving_terms', 'direct_reply'));
+                 'receiving_terms', 'direct_reply'));
+-- Evidence about one sender address (sender_identity, direct_reply) names it. The rest is about the route.
+ALTER TABLE crm.outreach_checks ADD COLUMN IF NOT EXISTS sender TEXT;
 
 -- What the agent service is set up with, and whether the sending login works.
 ALTER TABLE crm.outreach_health ADD COLUMN IF NOT EXISTS outbound_ok_at      TIMESTAMPTZ;
@@ -101,7 +108,87 @@ RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = crm, pg_temp
     FROM crm.outreach_routes r LEFT JOIN crm.outreach_senders s ON s.route_key = r.key AND s.owner = p_owner WHERE r.key = p_route;
 $$;
 
--- Repeats 10.5 with the two sides and the visible name. Any change of them is a new version of the route.
+-- Why this agent sends no cold email, whatever its settings say (NULL = it may). The same rule as in 9.4 and
+-- in the agent service: only Raka writes to people who don't know us.
+CREATE OR REPLACE FUNCTION crm.outreach_sender_refused(p_owner TEXT)
+RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = crm, pg_temp AS $$
+  SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM crm.team_members WHERE key = p_owner AND kind = 'agent' AND active) THEN 'not an active agent'
+              WHEN p_owner = 'adrian' THEN 'answers interested buyers from the ordinary address and writes no cold emails'
+              WHEN p_owner <> 'raka' THEN 'has no permission to write cold emails' END;
+$$;
+
+-- What is wrong with one sender of this route (NULL = nothing).
+CREATE OR REPLACE FUNCTION crm.outreach_sender_problem(r crm.outreach_routes, s crm.outreach_senders)
+RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = crm, pg_temp AS $$
+  SELECT CASE
+    WHEN r.purpose <> 'prospecting' THEN NULL
+    WHEN r.inbox_mode = 'shared' AND s.reply_to IS DISTINCT FROM r.mailbox THEN 'with a shared inbox every reply address is that mailbox'
+    WHEN r.smtp_host IS NOT NULL AND s.address = r.mailbox THEN 'the sender address and the receiving mailbox have to differ'
+    WHEN s.address = ANY (r.reserved_addresses) THEN s.address || ' is reserved; no agent sends from it'
+    WHEN split_part(s.address, '@', 2) <> r.sender_domain THEN 'a sender address is outside the verified sending domain'
+    WHEN s.enabled AND crm.outreach_sender_refused(s.owner) IS NOT NULL THEN s.owner || ' cannot be switched on: ' || crm.outreach_sender_refused(s.owner)
+    WHEN r.smtp_host IS NULL THEN NULL
+    WHEN s.display_name IS NULL OR s.signature IS NULL THEN 'every sender needs the name and the signature the recipient sees'
+    -- Nobody writes under the name of somebody else, and nobody passes for a person.
+    WHEN m.kind IS DISTINCT FROM 'agent' THEN 'a sender belongs to one of the agents'
+    WHEN lower(split_part(s.display_name, ' ', 1)) <> n.first THEN 'an agent writes under its own name, not as ' || s.display_name
+    WHEN lower(s.signature) !~ ('\m' || n.first || '\M') THEN 'the signature does not carry the name of the agent'
+    WHEN s.signature !~ '\mAI\M' THEN 'the signature has to say that this is an AI, for example “AI business development representative”'
+  END FROM (SELECT 1) one LEFT JOIN crm.team_members m ON m.key = s.owner
+    CROSS JOIN LATERAL (SELECT lower(split_part(trim(m.display_name), ' ', 1)) AS first) n;
+$$;
+
+-- An approval was for one address, name and signature. Pending and unused ones have to be asked for again.
+CREATE OR REPLACE FUNCTION crm.outreach_withdraw(p_route TEXT, p_owner TEXT, p_reason TEXT)
+RETURNS VOID LANGUAGE sql SECURITY DEFINER SET search_path = crm, pg_temp AS $$
+  WITH gone AS (UPDATE crm.approvals SET status = 'expired', expired_reason = p_reason
+                 WHERE send_route = p_route AND status IN ('pending', 'approved')
+                   AND draft_id IN (SELECT id FROM crm.sales_drafts WHERE status IN ('pending_approval', 'approved') AND owner = coalesce(p_owner, owner)) RETURNING draft_id)
+  UPDATE crm.sales_drafts SET status = 'draft' WHERE id IN (SELECT draft_id FROM gone) AND status IN ('pending_approval', 'approved');
+$$;
+
+-- Adds or changes the identity of one agent: { owner, address, reply_to, display_name, signature, enabled }.
+-- What is left out stays. A new one starts switched off. The route keeps its version and evidence, because a
+-- new address has no evidence of its own yet, and that alone stops it.
+CREATE OR REPLACE FUNCTION crm.save_outreach_sender(p JSONB, p_actor TEXT)
+RETURNS crm.outreach_senders LANGUAGE plpgsql SECURITY DEFINER SET search_path = crm, pg_temp AS $$
+DECLARE
+  r crm.outreach_routes%ROWTYPE;
+  b crm.outreach_senders%ROWTYPE;
+  n crm.outreach_senders%ROWTYPE;
+  why TEXT;
+BEGIN
+  PERFORM crm.outreach_require_admin(p_actor);
+  SELECT * INTO r FROM crm.outreach_routes WHERE key = coalesce(p->>'route_key', 'outreach') AND purpose = 'prospecting' FOR UPDATE;
+  IF r.key IS NULL THEN RAISE EXCEPTION 'outreach route not found' USING ERRCODE = 'no_data_found'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM crm.team_members WHERE key = p->>'owner' AND kind = 'agent') THEN RAISE EXCEPTION 'a sender belongs to one of the agents' USING ERRCODE = 'check_violation'; END IF;
+  SELECT * INTO b FROM crm.outreach_senders WHERE route_key = r.key AND owner = p->>'owner';
+  n := b;
+  n.route_key := r.key; n.owner := p->>'owner';
+  IF p ? 'address' THEN n.address := lower(trim(p->>'address')); END IF;
+  IF p ? 'reply_to' THEN n.reply_to := nullif(lower(trim(p->>'reply_to')), ''); END IF;
+  n.reply_to := coalesce(CASE WHEN r.inbox_mode = 'shared' AND NOT p ? 'reply_to' THEN r.mailbox END, n.reply_to, r.mailbox, n.address);
+  IF p ? 'display_name' THEN n.display_name := nullif(trim(p->>'display_name'), ''); END IF;
+  IF p ? 'signature' THEN n.signature := nullif(trim(replace(p->>'signature', E'\r', '')), ''); END IF;
+  n.enabled := coalesce((p->>'enabled')::BOOLEAN, b.enabled, false);
+  why := CASE WHEN nullif(n.address, '') IS NULL THEN 'enter the sender address'
+              WHEN EXISTS (SELECT 1 FROM crm.outreach_senders x WHERE x.address = n.address AND (x.route_key, x.owner) <> (n.route_key, n.owner)) THEN n.address || ' already belongs to another sender'
+              ELSE crm.outreach_sender_problem(r, n) END;
+  IF why IS NOT NULL THEN RAISE EXCEPTION 'cannot save this sender: %', why USING ERRCODE = 'check_violation'; END IF;
+  IF b.address IS NULL THEN INSERT INTO crm.outreach_senders SELECT n.*;
+  ELSE
+    UPDATE crm.outreach_senders SET address = n.address, reply_to = n.reply_to, display_name = n.display_name, signature = n.signature, enabled = n.enabled WHERE address = b.address;
+    IF (b.address, b.reply_to, b.display_name, b.signature) IS DISTINCT FROM (n.address, n.reply_to, n.display_name, n.signature) OR (b.enabled AND NOT n.enabled) THEN
+      PERFORM crm.outreach_withdraw(r.key, n.owner, CASE WHEN n.enabled THEN 'the sender changed' ELSE 'the sender was switched off' END);
+    END IF;
+  END IF;
+  PERFORM crm.outreach_log(p_actor, r.key, 'save_sender', jsonb_build_object('before', CASE WHEN b.address IS NOT NULL THEN to_jsonb(b) END, 'after', to_jsonb(n)));
+  RETURN n;
+END;
+$$;
+
+-- Repeats 10.5 with the two sides and the visible names. Any change of them is a new version of the route.
+-- `senders` replaces the whole list; one identity at a time is save_outreach_sender.
 CREATE OR REPLACE FUNCTION crm.save_outreach_route(p JSONB, p_actor TEXT)
 RETURNS crm.outreach_routes LANGUAGE plpgsql SECURITY DEFINER SET search_path = crm, pg_temp AS $$
 DECLARE
@@ -120,11 +207,11 @@ BEGIN
   SELECT coalesce(jsonb_agg(to_jsonb(s) - 'route_key' ORDER BY address), '[]') INTO v_before FROM crm.outreach_senders s WHERE route_key = b.key;
   IF jsonb_typeof(p->'senders') = 'array' THEN
     DELETE FROM crm.outreach_senders WHERE route_key = b.key;
-    INSERT INTO crm.outreach_senders (address, route_key, owner, reply_to, display_name, signature)
-    SELECT lower(trim(x->>'address')), b.key, x->>'owner', lower(trim(coalesce(nullif(x->>'reply_to', ''), x->>'address'))), nullif(trim(x->>'display_name'), ''), nullif(trim(x->>'signature'), '')
+    INSERT INTO crm.outreach_senders (address, route_key, owner, reply_to, display_name, signature, enabled)
+    SELECT lower(trim(x->>'address')), b.key, x->>'owner', lower(trim(coalesce(nullif(x->>'reply_to', ''), x->>'address'))), nullif(trim(x->>'display_name'), ''), nullif(trim(x->>'signature'), ''),
+           coalesce((x->>'enabled')::BOOLEAN, true)
       FROM jsonb_array_elements(p->'senders') x;
   END IF;
-  SELECT coalesce(jsonb_agg(to_jsonb(s) - 'route_key' ORDER BY address), '[]') INTO v_after FROM crm.outreach_senders s WHERE route_key = b.key;
   n := b;
   IF p ? 'provider' THEN n.provider := nullif(trim(p->>'provider'), ''); END IF;
   IF p ? 'mailbox' THEN n.mailbox := nullif(lower(trim(p->>'mailbox')), ''); END IF;
@@ -132,6 +219,13 @@ BEGIN
   IF p ? 'sender_domain' THEN n.sender_domain := nullif(lower(trim(p->>'sender_domain')), ''); END IF;
   IF p ? 'inbound_provider' THEN n.inbound_provider := nullif(trim(p->>'inbound_provider'), ''); END IF;
   IF p ? 'inbox_mode' THEN n.inbox_mode := coalesce(nullif(p->>'inbox_mode', ''), 'dedicated'); END IF;
+  IF jsonb_typeof(p->'reserved_addresses') = 'array' THEN n.reserved_addresses := ARRAY(SELECT lower(trim(x)) FROM jsonb_array_elements_text(p->'reserved_addresses') x WHERE trim(x) <> ''); END IF;
+  IF n.inbox_mode = 'shared' AND jsonb_typeof(p->'senders') IS DISTINCT FROM 'array' THEN
+    -- The identities move along with the domain and the mailbox. All of it needs new evidence anyway.
+    UPDATE crm.outreach_senders SET reply_to = coalesce(n.mailbox, reply_to), address = CASE WHEN split_part(address, '@', 2) = b.sender_domain THEN split_part(address, '@', 1) || '@' || coalesce(n.sender_domain, b.sender_domain) ELSE address END
+     WHERE route_key = b.key;
+  END IF;
+  SELECT coalesce(jsonb_agg(to_jsonb(s) - 'route_key' ORDER BY address), '[]') INTO v_after FROM crm.outreach_senders s WHERE route_key = b.key;
   IF n.purpose = 'prospecting' THEN
     SELECT mailbox INTO v_ordinary FROM crm.outreach_routes WHERE key = 'correspondence';
     why := CASE
@@ -141,17 +235,14 @@ BEGIN
       WHEN n.inbox_mode = 'shared' AND (n.smtp_host IS NULL OR n.inbound_provider IS NULL OR n.sender_domain IS NULL OR n.mailbox IS NULL) THEN 'a shared inbox needs the sending server, the sending domain, the receiving provider and the mailbox'
       WHEN n.inbox_mode = 'shared' AND v_ordinary IS NOT NULL AND v_ordinary <> n.mailbox THEN 'the shared inbox is not the mailbox of ordinary correspondence'
       WHEN n.inbox_mode = 'dedicated' AND v_ordinary = n.mailbox THEN 'this is the mailbox of ordinary correspondence; choose the shared inbox if you mean that'
-      WHEN n.inbox_mode = 'shared' AND EXISTS (SELECT 1 FROM crm.outreach_senders WHERE route_key = b.key AND reply_to <> n.mailbox) THEN 'with a shared inbox every reply address is that mailbox'
-      WHEN n.smtp_host IS NOT NULL AND EXISTS (SELECT 1 FROM crm.outreach_senders WHERE route_key = b.key AND address = n.mailbox) THEN 'the sender address and the receiving mailbox have to differ'
-      WHEN n.sender_domain IS NOT NULL AND EXISTS (SELECT 1 FROM crm.outreach_senders WHERE route_key = b.key AND split_part(address, '@', 2) <> n.sender_domain) THEN 'a sender address is outside the verified sending domain'
-      WHEN n.smtp_host IS NOT NULL AND EXISTS (SELECT 1 FROM crm.outreach_senders WHERE route_key = b.key AND (display_name IS NULL OR signature IS NULL)) THEN 'every sender needs the name and the signature the recipient sees'
+      ELSE (SELECT min(crm.outreach_sender_problem(n, s)) FROM crm.outreach_senders s WHERE s.route_key = b.key)
     END;
     IF why IS NOT NULL THEN RAISE EXCEPTION 'cannot save this route: %', why USING ERRCODE = 'check_violation'; END IF;
   END IF;
   v_moved := v_before <> v_after OR (n.provider, n.mailbox, n.smtp_host, n.sender_domain, n.inbound_provider, n.inbox_mode)
              IS DISTINCT FROM (b.provider, b.mailbox, b.smtp_host, b.sender_domain, b.inbound_provider, b.inbox_mode);
   UPDATE crm.outreach_routes SET
-    provider = n.provider, mailbox = n.mailbox, smtp_host = n.smtp_host, sender_domain = n.sender_domain, inbound_provider = n.inbound_provider, inbox_mode = n.inbox_mode,
+    provider = n.provider, mailbox = n.mailbox, smtp_host = n.smtp_host, sender_domain = n.sender_domain, inbound_provider = n.inbound_provider, inbox_mode = n.inbox_mode, reserved_addresses = n.reserved_addresses,
     test_recipients = CASE WHEN jsonb_typeof(p->'test_recipients') = 'array' THEN ARRAY(SELECT lower(trim(x)) FROM jsonb_array_elements_text(p->'test_recipients') x) ELSE test_recipients END,
     daily_limit = coalesce((p->>'daily_limit')::INTEGER, daily_limit), min_gap_minutes = coalesce((p->>'min_gap_minutes')::INTEGER, min_gap_minutes),
     approval_days = coalesce((p->>'approval_days')::INTEGER, approval_days),
@@ -159,15 +250,67 @@ BEGIN
     launched_by = CASE WHEN v_moved THEN NULL ELSE launched_by END, launched_at = CASE WHEN v_moved THEN NULL ELSE launched_at END,
     updated_by = p_actor, updated_at = now()
    WHERE key = b.key RETURNING * INTO r;
-  IF v_moved THEN
-    WITH gone AS (UPDATE crm.approvals SET status = 'expired', expired_reason = 'the sending route changed'
-                   WHERE send_route = b.key AND status IN ('pending', 'approved')
-                     AND draft_id IN (SELECT id FROM crm.sales_drafts WHERE status IN ('pending_approval', 'approved')) RETURNING draft_id)
-    UPDATE crm.sales_drafts SET status = 'draft' WHERE id IN (SELECT draft_id FROM gone) AND status IN ('pending_approval', 'approved');
-  END IF;
+  IF v_moved THEN PERFORM crm.outreach_withdraw(b.key, NULL, 'the sending route changed'); END IF;
   PERFORM crm.outreach_log(p_actor, b.key, 'save_route', jsonb_build_object('before', to_jsonb(b), 'after', to_jsonb(r), 'senders', v_after, 'approvals_withdrawn', v_moved));
   RETURN r;
 END;
+$$;
+
+-- Repeats 10.5: evidence about one sender address has to name it.
+CREATE OR REPLACE FUNCTION crm.record_outreach_check(p JSONB, p_actor TEXT)
+RETURNS crm.outreach_checks LANGUAGE plpgsql SECURITY DEFINER SET search_path = crm, pg_temp AS $$
+DECLARE c crm.outreach_checks%ROWTYPE; r crm.outreach_routes%ROWTYPE; v_at TIMESTAMPTZ := coalesce((p->>'checked_at')::TIMESTAMPTZ, crm.cold_now()); v_sender TEXT := nullif(lower(trim(p->>'sender')), '');
+BEGIN
+  PERFORM crm.outreach_require_admin(p_actor);
+  SELECT * INTO r FROM crm.outreach_routes WHERE key = p->>'route_key';
+  IF r.key IS NULL THEN RAISE EXCEPTION 'route not found' USING ERRCODE = 'no_data_found'; END IF;
+  IF v_at > crm.cold_now() + interval '1 day' THEN RAISE EXCEPTION 'the check is dated in the future' USING ERRCODE = 'check_violation'; END IF;
+  IF p->>'key' = 'provider_terms' AND p->>'status' = 'pass' AND (p->>'basis' <> 'document' OR p->>'source_url' IS NULL) THEN
+    RAISE EXCEPTION 'provider terms need the written answer or the page that states them' USING ERRCODE = 'check_violation';
+  END IF;
+  IF r.smtp_host IS NULL OR p->>'key' NOT IN ('sender_identity', 'direct_reply') THEN v_sender := NULL;
+  ELSIF NOT EXISTS (SELECT 1 FROM crm.outreach_senders WHERE route_key = r.key AND address = v_sender) THEN
+    RAISE EXCEPTION 'say which sender address of this route the evidence is about' USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO crm.outreach_checks (route_key, route_version, key, sender, status, basis, evidence, source_url, checked_at, expires_at, recorded_by)
+  VALUES (r.key, r.version, p->>'key', v_sender, p->>'status', p->>'basis', p->>'evidence', nullif(p->>'source_url', ''), v_at,
+          least(coalesce((p->>'expires_at')::TIMESTAMPTZ, v_at + interval '90 days'), v_at + interval '180 days'), p_actor) RETURNING * INTO c;
+  PERFORM crm.outreach_log(p_actor, c.route_key, 'check', jsonb_build_object('key', c.key, 'sender', c.sender, 'status', c.status, 'basis', c.basis));
+  RETURN c;
+END;
+$$;
+
+-- As 10.3 for the evidence about one sender.
+CREATE OR REPLACE FUNCTION crm.outreach_sender_check(p_route TEXT, p_key TEXT, p_sender TEXT)
+RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = crm, pg_temp AS $$
+  SELECT CASE
+    WHEN c.id IS NULL THEN 'nobody has checked this'
+    WHEN c.route_version <> r.version THEN 'checked before the provider, mailbox or domain changed'
+    WHEN c.status = 'fail' THEN 'the last check failed'
+    WHEN c.basis = 'simulated' THEN 'only simulated so far'
+    WHEN c.expires_at <= crm.cold_now() THEN 'the evidence expired on ' || c.expires_at::DATE
+  END
+  FROM crm.outreach_routes r
+  LEFT JOIN LATERAL (SELECT * FROM crm.outreach_checks x WHERE x.route_key = r.key AND x.key = p_key AND x.sender = p_sender ORDER BY x.checked_at DESC, x.created_at DESC LIMIT 1) c ON true
+  WHERE r.key = p_route;
+$$;
+
+-- The setup the agent service reported for one agent, as outreach_mismatch wants it.
+CREATE OR REPLACE FUNCTION crm.outreach_reported(p_route TEXT, p_owner TEXT)
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = crm, pg_temp AS $$
+  SELECT h.setup || coalesce((SELECT x FROM jsonb_array_elements(h.setup->'senders') x WHERE x->>'owner' = p_owner LIMIT 1), '{}') FROM crm.outreach_health h WHERE h.route_key = p_route;
+$$;
+
+-- Every agent with its identity on this route, what that identity may do and what it still lacks. No address:
+-- none is entered yet.
+CREATE OR REPLACE FUNCTION crm.outreach_sender_status(p_route TEXT)
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = crm, pg_temp AS $$
+  SELECT coalesce(jsonb_agg(coalesce(to_jsonb(s), '{}') || jsonb_build_object('owner', m.key, 'name', m.display_name, 'refused', crm.outreach_sender_refused(m.key),
+      'differs', CASE WHEN r.smtp_host IS NULL OR s.address IS NULL THEN NULL WHEN x.setup IS NULL THEN 'the agent service has not said how it is set up' ELSE 'the agent service has another ' || crm.outreach_mismatch(r.key, x.setup, s.owner) END,
+      'checks', CASE WHEN r.smtp_host IS NOT NULL AND s.address IS NOT NULL THEN jsonb_build_object('sender_identity', crm.outreach_sender_check(r.key, 'sender_identity', s.address), 'direct_reply', crm.outreach_sender_check(r.key, 'direct_reply', s.address)) END,
+      'sent', (SELECT count(*) FROM crm.draft_send_attempts a WHERE a.route_key = r.key AND a.state = 'accepted' AND lower(a.provider_account) = s.address)) ORDER BY coalesce(s.enabled, false) DESC, m.display_name), '[]')
+    FROM crm.outreach_routes r JOIN crm.team_members m ON m.kind = 'agent' LEFT JOIN crm.outreach_senders s ON s.route_key = r.key AND s.owner = m.key
+    CROSS JOIN LATERAL (SELECT crm.outreach_reported(r.key, m.key) AS setup) x WHERE r.key = p_route AND (m.active OR s.address IS NOT NULL);
 $$;
 
 -- ─────────────────────────────────────────
@@ -308,6 +451,26 @@ $$;
 -- 11.3 · What an approval and a send are bound to
 -- These triggers run next to those of Part 9 and 10; triggers of one table run in the order of their names.
 -- ─────────────────────────────────────────
+-- One conversation, one sender: why this email may not come from this address and name (NULL = it may).
+CREATE OR REPLACE FUNCTION crm.outreach_other_sender(p_thread UUID, p_address TEXT, p_name TEXT)
+RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = crm, pg_temp AS $$
+  SELECT 'this conversation was started by ' || coalesce(x.name || ' <' || x.address || '>', x.address) || '; a follow-up cannot come from another sender'
+    FROM (SELECT lower(a.provider_account) AS address, a.transport->>'from_name' AS name FROM crm.draft_send_attempts a JOIN crm.sales_drafts d ON d.id = a.draft_id
+           WHERE d.cold_thread_id = p_thread AND a.state IN ('accepted', 'uncertain') ORDER BY a.gate_at DESC NULLS LAST LIMIT 1) x
+   WHERE x.address <> lower(p_address) OR x.name <> p_name;
+$$;
+
+-- The agent a buyer heard from last in our outreach, when somebody else is about to write for the first time
+-- since (NULL = no change of person). A buyer is told about it in the email.
+CREATE OR REPLACE FUNCTION crm.outreach_takes_over_from(p_owner TEXT, p_to TEXT[])
+RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = crm, pg_temp AS $$
+  SELECT split_part(trim(m.display_name), ' ', 1)
+    FROM (SELECT d.owner, a.gate_at, a.checked_at FROM crm.draft_send_attempts a JOIN crm.sales_drafts d ON d.id = a.draft_id
+           WHERE a.purpose = 'prospecting' AND a.state = 'accepted' AND a.recipients && p_to ORDER BY a.checked_at DESC LIMIT 1) x JOIN crm.team_members m ON m.key = x.owner
+   WHERE x.owner <> p_owner AND EXISTS (SELECT 1 FROM crm.team_members WHERE key = p_owner AND kind = 'agent')
+     AND NOT EXISTS (SELECT 1 FROM crm.draft_send_attempts a JOIN crm.sales_drafts d ON d.id = a.draft_id WHERE d.owner = p_owner AND a.state = 'accepted' AND a.recipients && p_to AND a.checked_at > x.checked_at);
+$$;
+
 CREATE OR REPLACE FUNCTION crm.outreach_bind_approval()
 RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = crm, pg_temp AS $$
 DECLARE
@@ -315,15 +478,29 @@ DECLARE
   r crm.outreach_routes%ROWTYPE;
   s crm.outreach_senders%ROWTYPE;
   v_body TEXT;
+  v_before TEXT;
   v_flat CONSTANT TEXT := '\s+';
 BEGIN
   IF NEW.draft_id IS NULL OR NEW.send_route IS NULL THEN RETURN NEW; END IF;
   SELECT * INTO d FROM crm.sales_drafts WHERE id = NEW.draft_id;
   SELECT * INTO r FROM crm.outreach_routes WHERE key = NEW.send_route;
   SELECT * INTO s FROM crm.outreach_senders WHERE route_key = NEW.send_route AND owner = d.owner;
+  IF r.purpose = 'prospecting' AND r.mode <> 'off' AND NOT s.enabled AND (TG_OP = 'INSERT' OR (NEW.status = 'approved' AND NEW.status <> OLD.status)) THEN
+    RAISE EXCEPTION 'cannot %: % is switched off as a sender', CASE TG_OP WHEN 'INSERT' THEN 'ask for approval' ELSE 'approve' END, s.address USING ERRCODE = 'check_violation';
+  END IF;
   IF TG_OP = 'INSERT' OR NEW.send_route IS DISTINCT FROM OLD.send_route THEN
+    SELECT body INTO v_body FROM crm.sales_draft_revisions WHERE draft_id = d.id AND revision = NEW.revision;
+    IF TG_OP = 'INSERT' AND r.purpose = 'correspondence' THEN
+      v_before := crm.outreach_takes_over_from(d.owner, NEW.send_to);
+      IF lower(v_body) !~ ('\m' || lower(v_before) || '\M') THEN
+        RAISE EXCEPTION 'cannot ask for approval: % wrote to this person before. Say in the email who you are and that you take over from %', v_before, v_before USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+    IF d.cold_thread_id IS NOT NULL THEN
+      v_before := crm.outreach_other_sender(d.cold_thread_id, s.address, s.display_name);
+      IF v_before IS NOT NULL THEN RAISE EXCEPTION 'cannot ask for approval: %', v_before USING ERRCODE = 'check_violation'; END IF;
+    END IF;
     IF d.cold_thread_id IS NOT NULL AND s.signature IS NOT NULL THEN
-      SELECT body INTO v_body FROM crm.sales_draft_revisions WHERE draft_id = d.id AND revision = NEW.revision;
       IF position(regexp_replace(s.signature, v_flat, ' ', 'g') IN regexp_replace(v_body, v_flat, ' ', 'g')) = 0 THEN
         RAISE EXCEPTION 'cannot ask for approval: the email is not signed as %', replace(s.signature, E'\n', ' / ') USING ERRCODE = 'check_violation';
       END IF;
@@ -387,7 +564,11 @@ BEGIN
   IF EXISTS (SELECT 1 FROM crm.outreach_suppressions s WHERE s.address = ANY (NEW.recipients) AND (NEW.purpose = 'prospecting' OR s.reason IN ('unsubscribed', 'complaint'))) THEN
     RAISE EXCEPTION 'cannot send: this address stopped or refused our email' USING ERRCODE = 'check_violation';
   END IF;
-  IF r.purpose <> 'prospecting' OR r.smtp_host IS NULL THEN RETURN NEW; END IF;
+  IF r.purpose <> 'prospecting' THEN RETURN NEW; END IF;
+  why := CASE WHEN EXISTS (SELECT 1 FROM crm.outreach_senders WHERE route_key = r.key AND owner = v_owner AND NOT enabled) THEN 'this sender is switched off'
+              ELSE crm.outreach_other_sender((SELECT cold_thread_id FROM crm.sales_drafts WHERE id = NEW.draft_id), NEW.provider_account, v->>'from_name') END;
+  IF why IS NOT NULL THEN RAISE EXCEPTION 'cannot send: %', why USING ERRCODE = 'check_violation'; END IF;
+  IF r.smtp_host IS NULL THEN RETURN NEW; END IF;
   SELECT * INTO a FROM crm.approvals WHERE draft_id = NEW.draft_id AND revision = NEW.revision AND status = 'approved' ORDER BY decided_at DESC LIMIT 1;
   why := CASE
     WHEN v IS NULL THEN 'this version of the agent service does not say through which server it sends; update it'
@@ -765,6 +946,8 @@ DECLARE
   v_split BOOLEAN;
   v_reports BOOLEAN;                                       -- bounces go to the provider, so its reports are the only source
   v_differs TEXT;
+  v_identity TEXT;
+  v_direct TEXT;
   v_who TEXT := (SELECT approver_key FROM crm.cold_settings);
   v_today DATE := crm.cold_now()::DATE;
 BEGIN
@@ -775,14 +958,18 @@ BEGIN
   v_reports := coalesce(r.smtp_host ~ '(^|\.)bulko\.io$', false);
   IF v_split THEN
     v_differs := CASE WHEN h.setup IS NULL THEN 'the agent service has not said how it is set up'
-      ELSE (SELECT 'the agent service has another ' || string_agg(DISTINCT m, ', ') FROM (SELECT crm.outreach_mismatch(p_route, h.setup || coalesce((SELECT x FROM jsonb_array_elements(h.setup->'senders') x WHERE x->>'owner' = s.owner LIMIT 1), '{}'), s.owner) AS m
-              FROM crm.outreach_senders s WHERE s.route_key = p_route) d WHERE m IS NOT NULL) END;
+      ELSE (SELECT 'the agent service has another ' || string_agg(DISTINCT m, ', ') FROM (SELECT crm.outreach_mismatch(p_route, crm.outreach_reported(p_route, s.owner), s.owner) AS m
+              FROM crm.outreach_senders s WHERE s.route_key = p_route AND s.enabled) d WHERE m IS NOT NULL) END;
+    SELECT string_agg(s.address || ': ' || crm.outreach_sender_check(p_route, 'sender_identity', s.address), '; '), string_agg(s.address || ': ' || crm.outreach_sender_check(p_route, 'direct_reply', s.address), '; ')
+      INTO v_identity, v_direct FROM crm.outreach_senders s WHERE s.route_key = p_route AND s.enabled;
+  ELSE v_identity := crm.outreach_check_problem(p_route, 'sender_identity');
   END IF;
   RETURN QUERY SELECT v.* FROM (VALUES
     ('route', 'Approved route', 'local', 'admin',
       CASE WHEN r.provider IS NULL OR r.mailbox IS NULL THEN 'no provider or return mailbox is entered'
-           WHEN NOT EXISTS (SELECT 1 FROM crm.outreach_senders s WHERE s.route_key = p_route AND s.owner = 'raka') THEN 'Raka has no sender address on this route' END,
-      'Choose a provider, then enter its mailbox and the sender address'),
+           WHEN NOT EXISTS (SELECT 1 FROM crm.outreach_senders s WHERE s.route_key = p_route AND s.owner = 'raka') THEN 'Raka has no sender address on this route'
+           WHEN NOT EXISTS (SELECT 1 FROM crm.outreach_senders s WHERE s.route_key = p_route AND s.owner = 'raka' AND s.enabled) THEN 'the sender address of Raka is switched off' END,
+      'Choose a provider, enter its mailbox, then switch on the sender identity of Raka'),
     ('approver', 'Verified approver', 'local', 'admin',
       CASE WHEN v_who IS NULL THEN 'no approver is chosen'
            WHEN NOT EXISTS (SELECT 1 FROM crm.team_members m WHERE m.key = v_who AND m.kind = 'human' AND m.can_approve AND m.active) THEN 'the approver is not an active admin'
@@ -790,11 +977,7 @@ BEGIN
       'Settings → Cold email → Who approves cold emails'),
     ('cold_switch', 'Cold email switch', 'local', 'admin', CASE WHEN NOT crm.cold_enabled() THEN 'switched off' END, 'Settings → Cold email → Switch on'),
     ('setup', 'Both systems agree', 'local', 'agent service', v_differs, 'Make the outreach settings of the agent service the same as this route, then restart it'),
-    ('sender_consent', 'The person named as sender agreed', 'controlled_test', 'approver',
-      coalesce(crm.outreach_check_problem(p_route, 'sender_consent'),
-               CASE WHEN (SELECT c.recorded_by FROM crm.outreach_checks c WHERE c.route_key = p_route AND c.key = 'sender_consent' ORDER BY c.checked_at DESC, c.created_at DESC LIMIT 1) IS DISTINCT FROM v_who
-                    THEN 'the approver has to record this personally' END), 'Record that emails may carry your name, address and signature, each after your approval'),
-    ('sender_identity', 'Sender identity', 'controlled_test', 'admin', crm.outreach_check_problem(p_route, 'sender_identity'), 'Confirm with the provider that this address may send, under an honest name'),
+    ('sender_identity', 'Sender identity', 'controlled_test', 'admin', v_identity, 'Confirm with the provider that each switched-on address may send, under an honest name'),
     ('spf', 'SPF published', 'controlled_test', 'admin', crm.outreach_check_problem(p_route, 'spf'), 'Look up the TXT record of the sending domain'),
     ('dkim', 'DKIM published', 'controlled_test', 'admin', crm.outreach_check_problem(p_route, 'dkim'), 'Look up the selector the provider gives you'),
     ('dmarc', 'DMARC published', 'controlled_test', 'admin', crm.outreach_check_problem(p_route, 'dmarc'), 'Look up _dmarc on the sending domain'),
@@ -817,7 +1000,7 @@ BEGIN
       'Ask ' || coalesce(r.inbound_provider, 'the mailbox provider') || ' in writing whether the mailbox may receive replies to outreach sent elsewhere'),
     ('auth_received', 'SPF, DKIM and DMARC pass on a received message', 'live', 'admin', crm.outreach_check_problem(p_route, 'auth_received'), 'Read the headers of a controlled test message in Gmail and Outlook'),
     ('reply_test', 'A real answer reaches the CRM', 'live', 'admin', crm.outreach_check_problem(p_route, 'reply_test'), 'Answer a controlled test message'),
-    ('direct_reply', 'Mail to the sender address is accounted for', 'live', 'admin', crm.outreach_check_problem(p_route, 'direct_reply'), 'Write a new message to the sender address itself and record where it ends up'),
+    ('direct_reply', 'Mail to the sender address is accounted for', 'live', 'admin', v_direct, 'Write a new message to each switched-on sender address itself and record where it ends up'),
     ('bounce_test', 'A real bounce is noticed', 'live', 'admin', crm.outreach_check_problem(p_route, 'bounce_test'), 'Send a controlled test to an address of ours that does not exist'),
     ('optout_test', 'A real "no" blocks the person', 'live', 'admin', crm.outreach_check_problem(p_route, 'optout_test'), 'Answer a controlled test message with "no"'),
     ('lark_approval', 'Approval by the right person in Lark', 'live', 'admin', crm.outreach_check_problem(p_route, 'lark_approval'), 'Approve a controlled test in the private Lark chat'),
@@ -826,7 +1009,7 @@ BEGIN
              AND c.hold_reason IS NULL AND crm.cold_calendar_gap(m.country, v_today, v_today) IS NULL) THEN 'no country is both reviewed and covered by a working calendar' END,
       'Review a country under Settings → Cold email and enter its calendar')
   ) v(key, label, stage, owner, problem, fix)
-  WHERE (v_split OR v.key NOT IN ('setup', 'sender_consent', 'outbound', 'receiving_terms', 'direct_reply')) AND (v_reports OR v.key <> 'webhook');
+  WHERE (v_split OR v.key NOT IN ('setup', 'outbound', 'receiving_terms', 'direct_reply')) AND (v_reports OR v.key <> 'webhook');
 END;
 $$;
 
@@ -857,9 +1040,10 @@ CREATE OR REPLACE FUNCTION crm.outreach_state()
 RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = crm, pg_temp AS $$
   SELECT jsonb_build_object('paused', k.paused_at IS NOT NULL, 'paused_by', k.paused_by, 'pause_reason', k.pause_reason, 'draft_preparation', k.draft_preparation,
     'routes', (SELECT jsonb_agg(jsonb_build_object('key', r.key, 'purpose', r.purpose, 'mode', r.mode, 'version', r.version, 'provider', r.provider, 'smtp_host', r.smtp_host, 'sender_domain', r.sender_domain,
-                 'mailbox', r.mailbox, 'inbound_provider', r.inbound_provider, 'inbox_mode', r.inbox_mode,
+                 'mailbox', r.mailbox, 'inbound_provider', r.inbound_provider, 'inbox_mode', r.inbox_mode, 'reserved_addresses', r.reserved_addresses,
                  'paused', r.paused_at IS NOT NULL, 'paused_by', r.paused_by, 'pause_reason', r.pause_reason, 'daily_limit', r.daily_limit,
-                 'senders', (SELECT coalesce(jsonb_agg(jsonb_build_object('owner', s.owner, 'address', s.address, 'reply_to', s.reply_to, 'display_name', s.display_name, 'signature', s.signature) ORDER BY s.owner), '[]')
+                 'senders', (SELECT coalesce(jsonb_agg(jsonb_build_object('owner', s.owner, 'address', s.address, 'reply_to', s.reply_to, 'display_name', s.display_name, 'signature', s.signature, 'enabled', s.enabled,
+                                 'may_send', crm.outreach_sender_refused(s.owner) IS NULL) ORDER BY s.owner), '[]')
                                FROM crm.outreach_senders s WHERE s.route_key = r.key)) ORDER BY r.key)
                FROM crm.outreach_routes r))
     FROM crm.outreach_control k;
@@ -921,11 +1105,12 @@ BEGIN
     EXECUTE format('GRANT SELECT ON crm.%I TO service_role', t);
   END LOOP;
   FOR fn IN SELECT p.oid::regprocedure AS sig, p.proname FROM pg_proc p WHERE p.pronamespace = 'crm'::regnamespace
-             AND p.proname = ANY (ARRAY['outreach_mismatch', 'outreach_suppress', 'outreach_known_stop', 'outreach_stop_address', 'outreach_freemail', 'outreach_bind_approval', 'outreach_hold_send',
+             AND p.proname = ANY (ARRAY['outreach_mismatch', 'outreach_sender_refused', 'outreach_sender_problem', 'outreach_sender_check', 'outreach_sender_status', 'outreach_reported', 'outreach_withdraw', 'outreach_other_sender',
+                  'outreach_takes_over_from', 'save_outreach_sender', 'record_outreach_check', 'outreach_suppress', 'outreach_known_stop', 'outreach_stop_address', 'outreach_freemail', 'outreach_bind_approval', 'outreach_hold_send',
                   'outreach_bind_send', 'outreach_after_refusal', 'outreach_queue', 'outreach_reports', 'reserve_split_send', 'apply_provider_event', 'try_provider_event', 'receive_provider_event',
                   'reject_provider_event', 'run_provider_events', 'settle_provider_event', 'enter_provider_event']) LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated, service_role', fn.sig);
-    IF fn.proname = ANY (ARRAY['outreach_queue', 'outreach_reports', 'reserve_split_send', 'receive_provider_event', 'reject_provider_event', 'run_provider_events', 'settle_provider_event', 'enter_provider_event']) THEN
+    IF fn.proname = ANY (ARRAY['outreach_sender_status', 'save_outreach_sender', 'record_outreach_check', 'outreach_queue', 'outreach_reports', 'reserve_split_send', 'receive_provider_event', 'reject_provider_event', 'run_provider_events', 'settle_provider_event', 'enter_provider_event']) THEN
       EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', fn.sig);
     END IF;
     IF fn.proname = 'outreach_queue' THEN EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated', fn.sig); END IF;

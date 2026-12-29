@@ -200,7 +200,8 @@ has been run on production, and it switches nothing on.
 1. `/pause` in Lark, settle *Emails to check*, and back up the database. Rehearse on the restored copy.
 2. Run [`supabase/upgrades/005-split-transport.sql`](../supabase/upgrades/005-split-transport.sql) in the SQL Editor. It is one transaction and safe to run again. It needs 004.
    **If you ever run 001 to 004 again, run 005 after them.**
-3. Check:
+3. Check. When 004 and 005 are released together, [`checks/release-004-005.sql`](../supabase/checks/release-004-005.sql) before and after shows that no existing record
+   changed, and [`checks/after-005.sql`](../supabase/checks/after-005.sql) names anything that isn't as expected. Both only read.
 
    ```sql
    SELECT crm.capabilities();                                                -- "split_transport": true, "delivery_reports": true

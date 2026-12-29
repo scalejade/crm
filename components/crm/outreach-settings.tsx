@@ -9,6 +9,7 @@ import { COLD_SEGMENTS } from '@/lib/cold-outreach'
 import { parsePlan, planText, rate, sides } from '@/lib/outreach'
 import { FormDialog, Panel, Spinner, type FormSpec } from '@/components/crm/ui'
 import { PauseNotice } from '@/components/crm/review-queue'
+import { SenderIdentities } from '@/components/crm/sender-identities'
 import { COUNTRY_OPTIONS } from '@/components/crm/classification'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -22,7 +23,9 @@ const BASIS = [
   { value: 'dns', label: 'Looked up in public DNS' }, { value: 'document', label: 'A written answer or published page' }, { value: 'received_message', label: 'Headers of a message that arrived' },
   { value: 'observed', label: 'Seen working in a controlled test' }, { value: 'simulated', label: 'Only simulated (does not count)' },
 ]
-const CHECKED = ['sender_consent', 'receiving_terms', 'direct_reply', 'provider_terms', 'sender_identity', 'spf', 'dkim', 'dmarc', 'auth_received', 'reply_test', 'bounce_test', 'optout_test', 'lark_approval']
+// Evidence about one sender address. On a route that names its server it is recorded per address.
+const PER_SENDER = ['sender_identity', 'direct_reply']
+const CHECKED = ['receiving_terms', 'provider_terms', 'spf', 'dkim', 'dmarc', 'auth_received', 'reply_test', 'bounce_test', 'optout_test', 'lark_approval']
 
 /** Settings → Cold email, on top: what is ready, what is missing and who fixes it. */
 export function OutreachSettings() {
@@ -30,13 +33,13 @@ export function OutreachSettings() {
   const { data, error, reload } = useLoad(useCallback(() => callV1<{ data: Row }>('/outreach/readiness', undefined, 'GET').then(r => r.data), []))
   if (error && !data) return <p className="text-sm text-red-400 py-4">Outreach readiness could not be loaded: {error}</p>
   if (!data) return <Spinner />
-  const { routes, markets, control, plan, work, health } = data
+  const { routes, markets, control, plan, work, health, senders } = data
   const out: Row = routes.find((r: Row) => r.purpose === 'prospecting')
   const yes = [{ value: 'yes', label: 'Yes' }]
 
   const routeForm = (r: Row): FormSpec => ({
     title: r.purpose === 'prospecting' ? 'Outreach route' : 'Ordinary correspondence', submit: 'Save',
-    note: r.purpose === 'prospecting' ? 'A different provider, mailbox or address switches the route off, withdraws open approvals and needs new evidence. Passwords do not belong here: they stay in the agent service.' : 'Leave the senders empty to keep using the addresses of the agent service.',
+    note: r.purpose === 'prospecting' ? 'A different provider, server, domain or mailbox switches the route off, withdraws open approvals and needs new evidence. Passwords do not belong here: they stay in the agent service.' : 'Leave the senders empty to keep using the addresses of the agent service.',
     fields: [
       { key: 'provider', label: r.purpose === 'prospecting' ? 'Provider that sends' : 'Provider', initial: r.provider ?? '', hint: r.purpose === 'prospecting' ? 'Not Hostinger: it may receive answers, not send outreach' : undefined },
       ...(r.purpose === 'prospecting' ? [
@@ -47,8 +50,7 @@ export function OutreachSettings() {
       ] : []),
       { key: 'mailbox', label: 'Mailbox that receives answers', initial: r.mailbox ?? '' },
       ...(r.purpose === 'prospecting' ? [
-        { key: 'senders', label: 'Sender', type: 'textarea' as const, initial: r.senders.map((s: Row) => [s.owner, s.address, s.reply_to, s.display_name ?? ''].join(' | ')).join('\n'), hint: 'Role that writes | sender address | reply address | name the recipient sees. One per line.' },
-        { key: 'signature', label: 'Signature at the end of every email', type: 'textarea' as const, initial: r.senders[0]?.signature ?? '', hint: 'An email without exactly this text cannot be put up for approval' },
+        { key: 'reserved_addresses', label: 'Reserved addresses', type: 'textarea' as const, initial: r.reserved_addresses.join('\n'), hint: 'No agent can send from these, for example the founder’s and the general address. One per line.' },
       ] : [
         { key: 'senders', label: 'Sender addresses', type: 'textarea' as const, initial: r.senders.map((s: Row) => [s.owner, s.address, s.reply_to].join(' | ')).join('\n'), hint: 'One per line: raka | raka@example.com | replies@example.com (owner, sender, reply address)' },
       ]),
@@ -60,22 +62,22 @@ export function OutreachSettings() {
       ] : []),
     ],
     run: async v => {
+      if (r.purpose === 'prospecting') return patch({ route: { ...v, key: r.key, reserved_addresses: words(v.reserved_addresses), test_recipients: words(v.test_recipients) } })
       const senders = v.senders.split('\n').map(l => l.trim()).filter(Boolean).map(l => (l.includes('|') ? l.split('|').map(x => x.trim()) : words(l)))
       const bad = senders.find(s => s.length < 2 || !s[1].includes('@'))
       if (bad) throw new Error(`“${bad.join(' ')}” needs an owner and an address`)
-      const { signature, ...rest } = v
-      await patch({ route: { ...rest, key: r.key, senders: senders.map(([owner, address, reply_to, display_name]) => ({ owner, address, reply_to, display_name, signature })), ...(v.test_recipients !== undefined && { test_recipients: words(v.test_recipients) }) } })
+      await patch({ route: { ...v, key: r.key, senders: senders.map(([owner, address, reply_to]) => ({ owner, address, reply_to })) } })
     },
   })
-  const checkForm = (q: Row): FormSpec => ({
-    title: q.label, submit: 'Record evidence', note: `${q.fix}. Evidence counts for this provider and address only, and expires.`,
+  const checkForm = (q: Row, sender?: string): FormSpec => ({
+    title: sender ? `${q.label}: ${sender}` : q.label, submit: 'Record evidence', note: `${q.fix}. Evidence counts for this provider and ${sender ? 'address' : 'domain'} only, and expires.`,
     fields: [
       { key: 'status', label: 'Result', type: 'select', options: [{ value: 'pass', label: 'In order' }, { value: 'fail', label: 'Not in order' }], required: true },
       { key: 'basis', label: 'How you know', type: 'select', options: BASIS, required: true },
       { key: 'evidence', label: 'What you saw', type: 'textarea', required: true, hint: 'No passwords and no addresses of buyers' },
       { key: 'source_url', label: 'Link', wide: true },
     ],
-    run: v => patch({ check: { ...v, route_key: out.key, key: q.key } }),
+    run: v => patch({ check: { ...v, route_key: out.key, key: q.key, ...(sender && { sender }) } }),
   })
   const modeForm = (mode: string): FormSpec => ({
     title: mode === 'live' ? 'Launch outreach to real prospects' : mode === 'off' ? 'Switch outreach off' : 'Start the controlled test', submit: mode === 'live' ? 'Launch' : mode === 'off' ? 'Switch off' : 'Start',
@@ -136,7 +138,7 @@ export function OutreachSettings() {
               <dd className={s.open ? 'text-amber-300' : 'text-emerald-300'}>{s.open ? `${s.open} of ${s.total} open. Next: ${s.next?.fix} (${s.next?.owner}).` : 'In order'}{s.checked_at && <span className="text-zinc-500"> Last evidence {when(s.checked_at)}.</span>}</dd></div>
           ))}
         </dl>
-        <p className="px-4 pt-3 text-xs text-zinc-400">{out.provider ? `Sends: ${out.provider}${out.smtp_host ? ` (${out.smtp_host})` : ''} as ${out.senders.map((s: Row) => `${s.display_name ?? s.owner} <${s.address}>`).join(', ') || 'nobody yet'}. Answers: ${out.mailbox ?? 'no mailbox'}${out.inbound_provider ? ` at ${out.inbound_provider}` : ''}, ${out.inbox_mode === 'shared' ? 'shared with ordinary mail' : 'for outreach only'}.` : 'No outreach provider is chosen. Ordinary correspondence keeps its own route.'}</p>
+        <p className="px-4 pt-3 text-xs text-zinc-400">{out.provider ? `Sends: ${out.provider}${out.smtp_host ? ` (${out.smtp_host})` : ''} as ${out.senders.filter((s: Row) => s.enabled).map((s: Row) => `${s.display_name ?? s.owner} <${s.address}>`).join(', ') || 'nobody yet'}. Answers: ${out.mailbox ?? 'no mailbox'}${out.inbound_provider ? ` at ${out.inbound_provider}` : ''}, ${out.inbox_mode === 'shared' ? 'shared with ordinary mail' : 'for outreach only'}.` : 'No outreach provider is chosen. Ordinary correspondence keeps its own route.'}</p>
         {STAGES.map(([stage, label]) => (
           <div key={stage} className="px-4 py-3">
             <h3 className={cn('text-xs font-semibold', out.ready[stage] ? 'text-emerald-300' : 'text-zinc-300')}>{label}: {out.ready[stage] ? 'complete' : 'not complete'}</h3>
@@ -149,13 +151,15 @@ export function OutreachSettings() {
                     {q.problem && <p className="text-amber-300">{q.problem}. <span className="text-zinc-400">{q.fix} ({q.owner}).</span></p>}
                     {q.last && <p className="text-zinc-500 break-words">{q.last.evidence} · {BASIS.find(b => b.value === q.last.basis)?.label} · {when(q.last.checked_at)}, valid until {q.last.expires_at.slice(0, 10)}{q.last.source_url && <> · <a className="text-indigo-400 underline" href={q.last.source_url} target="_blank" rel="noreferrer">Source</a></>}</p>}
                   </div>
-                  {CHECKED.includes(q.key) && <Button size="sm" variant="ghost" onClick={() => setForm(checkForm(q))}>Record evidence</Button>}
+                  {(CHECKED.includes(q.key) || (PER_SENDER.includes(q.key) && !out.smtp_host)) && <Button size="sm" variant="ghost" onClick={() => setForm(checkForm(q))}>Record evidence</Button>}
                 </li>
               ))}
             </ul>
           </div>
         ))}
       </Panel>
+      <SenderIdentities route={out} senders={senders} onForm={setForm}
+        onCheck={(key, address) => setForm(checkForm(out.requirements.find((q: Row) => q.key === key), address))} />
       <Panel title="Needs attention" hint="What waits, and for how long.">
         <dl className="px-4 py-3 grid sm:grid-cols-[18rem_1fr] gap-x-3 gap-y-1 text-xs">
           {attention.map(([label, n, since]) => <div key={label} className="contents"><dt className="text-zinc-500">{label}</dt><dd className={n && label !== 'Settled by hand in 7 days' ? 'text-amber-300' : 'text-zinc-300'}>{n}{n > 0 && since && `, oldest from ${when(since)}`}</dd></div>)}

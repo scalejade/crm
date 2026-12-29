@@ -257,7 +257,12 @@ database, when an approval is asked for, when it is given and when a send is res
 - **One provider sends, another mailbox receives.** That is so as soon as the route names a `smtp_host` (`split_transport: true`). `inbox_mode: "shared"` says
   that answers arrive in the mailbox ordinary mail uses; nothing assumes it. *Reserve* then needs
   `transport: {smtp_host, mailbox, inbox_mode, from_name, reply_to, route_version}`, as the agent service is about to send. If one value differs from the
-  route or from what was approved, the answer is `422` and nothing may be sent. The recipient sees `display_name`, and every body has to end with the route's `signature`.
+  route or from what was approved, the answer is `422` and nothing may be sent. The recipient sees `display_name`, and every body has to carry the `signature` of that sender.
+- **One sender per agent.** `sender` in `PATCH /outreach/settings` changes one identity: own name, a signature that says it is an AI, an address on the sending domain that is not in
+  `reserved_addresses`. It starts with `enabled: false`. Only an agent with `may_send` can be enabled. A change withdraws that sender's open approvals. Evidence for `sender_identity` and
+  `direct_reply` belongs to one address (`check.sender`).
+- **One conversation, one sender.** A follow-up from another address or name than the last accepted email is refused with `422`. So is the approval request for the first ordinary email of
+  another agent to that person when the text doesn't name who wrote before.
 
 | Route | Who | What it does |
 |---|---|---|
@@ -270,7 +275,7 @@ database, when an approval is asked for, when it is given and when a send is res
 | `POST /outreach/contacts` | Agents, admins | `{contact_id, address?, source_url}` records where an address was published. Only an admin records `basis: permission` or `introduced`. |
 | `GET /outreach/weekly?from=&to=` | Everyone in the team, agents | Counts per country and segment. `null` means unknown. |
 | `GET /outreach/readiness` | People | Every requirement with its evidence, problem, owner and fix |
-| `PATCH /outreach/settings` | Admins | Exactly one of `route`, `mode`, `check`, `market` or `control` |
+| `PATCH /outreach/settings` | Admins | Exactly one of `route`, `sender`, `mode`, `check`, `market` or `control` |
 | `GET /outreach/events` | People | Status of the webhook, reports that failed or matched nothing, counts |
 | `POST /outreach/events` | Admins | `{type, address, bounce_type?, message_id?, occurred_at?}` enters a report that only shows in the provider's dashboard |
 | `POST /outreach/events/{id}` | Admins | `{action: "replay" / "dismiss", reason?}` |

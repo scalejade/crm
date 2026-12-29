@@ -7,12 +7,13 @@ import { openCrm } from './db.mjs'
 let crm
 let seq = 0
 let clock
-const FROM = 'bisma@team.example'
+const FROM = 'raka@team.example'
+const SIGNED = 'Raka Example\nAI assistant, ScaleJade'
 const at = iso => crm.pg.exec(`CREATE OR REPLACE FUNCTION crm.cold_now() RETURNS TIMESTAMPTZ LANGUAGE sql STABLE AS $f$ SELECT '${clock = iso}'::timestamptz $f$`)
 const call = (fn, ...args) => crm.call('service', fn, ...args)
 const refused = (promise, pattern, code) => assert.rejects(promise, e => { assert.match(e.message, pattern); if (code) assert.equal(e.code, code); return true })
 const words = v => String(v).replace(/\d/g, n => 'abcdefghij'[n])
-const text = email => `Your second warehouse, ${words(email)}. Reply "no" and I will not write again.\n\nBisma\nScaleJade`
+const text = email => `Your second warehouse, ${words(email)}. Reply "no" and I will not write again.\n\n${SIGNED}`
 const SIGNAL = { signal: 'Opened a second warehouse', signal_url: 'https://buyer.example/news' }
 
 async function person({ email } = {}) {
@@ -54,11 +55,11 @@ before(async () => {
 beforeEach(async () => { await at('2027-01-05T02:00:00Z'); await crm.openSplit() })
 
 test('the settings refuse what would mix up sending and receiving', async () => {
-  const sender = { owner: 'raka', address: FROM, reply_to: 'teams@own.example', display_name: 'Bisma from ScaleJade', signature: 'Bisma\nScaleJade' }
+  const sender = { owner: 'raka', address: FROM, reply_to: 'teams@own.example', display_name: 'Raka Example', signature: SIGNED }
   for (const [change, why] of [
     [{ smtp_host: 'smtp.hostinger.com' }, /Hostinger may receive answers, but it never sends/], [{ provider: 'Hostinger' }, /never sends/], [{ smtp_host: 'smtp.other.example' }, /does not belong to this provider/],
     [{ provider: 'Other' }, /does not belong to this provider/], [{ inbound_provider: '' }, /shared inbox needs/], [{ senders: [{ ...sender, reply_to: 'else@own.example' }] }, /every reply address is that mailbox/],
-    [{ senders: [{ ...sender, address: 'bisma@elsewhere.example' }] }, /outside the verified sending domain/], [{ senders: [{ ...sender, signature: '' }] }, /the name and the signature/],
+    [{ senders: [{ ...sender, address: 'raka@elsewhere.example' }] }, /outside the verified sending domain/], [{ senders: [{ ...sender, signature: '' }] }, /the name and the signature/],
     [{ sender_domain: 'own.example', senders: [{ ...sender, address: 'teams@own.example' }] }, /have to differ/],
   ]) await refused(route(change), why, '23514')
   // Straight into the table, past the function: the same two rules hold.
@@ -73,13 +74,13 @@ test('the settings refuse what would mix up sending and receiving', async () => 
 
 test('changing the visible name, the server or the inbox closes the route and withdraws approvals', async () => {
   const { d } = await approved()
-  await route({ senders: [{ owner: 'raka', address: FROM, reply_to: 'teams@own.example', display_name: 'Raka from ScaleJade', signature: 'Bisma\nScaleJade' }] })
+  await route({ senders: [{ owner: 'raka', address: FROM, reply_to: 'teams@own.example', display_name: 'Raka of ScaleJade', signature: SIGNED }] })
   assert.equal((await call('outreach_state')).routes.find(r => r.key === 'outreach').mode, 'off')
   assert.equal((await crm.one('service', 'SELECT status FROM crm.approvals WHERE draft_id = $1', [d.id])).status, 'expired')
   await refused(call('set_outreach_mode', 'outreach', 'live', 'Fictional launch decision', 'admin'), /not ready: /)
 })
 
-test('a split route opens only with a working login, a signed report, consent of the sender and both terms', async () => {
+test('a split route opens only with a working login, a signed report, evidence per sender and both terms', async () => {
   const problem = async key => (await crm.service(`SELECT * FROM crm.outreach_requirements('outreach') WHERE key = '${key}'`).catch(() => []))[0]
   assert.equal(problem.length, 1)
   await crm.openSplit({ mode: 'off' })
@@ -87,29 +88,29 @@ test('a split route opens only with a working login, a signed report, consent of
   const broken = async (sql, why, mode = 'controlled_test') => { await crm.pg.exec('BEGIN'); try { await crm.pg.exec(sql); await assert.rejects(crm.pg.query(`SELECT crm.set_outreach_mode('outreach', '${mode}', 'Fictional launch decision', 'admin')`), why) } finally { await crm.pg.exec('ROLLBACK') } }
   await broken(`UPDATE crm.outreach_health SET outbound_ok_at = NULL WHERE true`, /never signed in to smtp\.bulko\.io/)
   await broken(`UPDATE crm.outreach_health SET outbound_error_at = '2101-01-01', outbound_error_code = 'EAUTH' WHERE true`, /last sign-in failed \(EAUTH\)/)
-  await broken(`UPDATE crm.outreach_health SET setup = jsonb_set(setup, '{senders,0,from_name}', '"Raka"') WHERE true`, /another sender name/)
+  await broken(`UPDATE crm.outreach_health SET setup = jsonb_set(setup, '{senders}', '[{"owner": "raka", "from_name": "Raka"}]') WHERE true`, /another sender address, sender name/)
   await broken(`UPDATE crm.outreach_health SET setup = NULL WHERE true`, /has not said how it is set up/)
   await broken(`DELETE FROM crm.provider_webhooks WHERE true`, /no signed report has ever arrived/)
-  await broken(`DELETE FROM crm.outreach_checks WHERE key = 'sender_consent'`, /person named as sender agreed/)
-  await broken(`UPDATE crm.outreach_checks SET recorded_by = 'raka' WHERE key = 'sender_consent'`, /approver has to record this personally/)
+  await broken(`UPDATE crm.outreach_checks SET sender = 'nadia@team.example' WHERE key = 'sender_identity'`, /raka@team\.example: nobody has checked this/)
+  await broken(`UPDATE crm.outreach_senders SET enabled = false WHERE owner = 'raka'`, /sender address of Raka is switched off/)
   await broken(`DELETE FROM crm.outreach_checks WHERE key = 'receiving_terms'`, /mailbox may receive the answers/, 'live')
-  await broken(`DELETE FROM crm.outreach_checks WHERE key = 'direct_reply'`, /mail to the sender address/, 'live')
+  await broken(`DELETE FROM crm.outreach_checks WHERE key = 'direct_reply'`, /raka@team\.example: nobody has checked this/, 'live')
   assert.equal((await go('controlled_test')).mode, 'controlled_test')
 })
 
 test('the approver sees and approves one name, sender, reply address, recipient and server', async () => {
   const p = await person()
   const unsigned = await draft(p, `Your second warehouse, ${words(p.email)}. Reply "no" and I will not write again.\n\nRaka`)
-  await refused(request(unsigned.id), /not signed as Bisma \/ ScaleJade/)
+  await refused(request(unsigned.id), /not signed as Raka Example \/ AI assistant, ScaleJade/)
   const { d, p: q } = await approved()
   const next = await person()
   const w = await draft(next)
   await request(w.id)
   const i = (await call('outreach_queue')).find(x => x.draft_id === w.id)
-  assert.deepEqual([i.from_name, i.from, i.reply_to, i.to, i.send_via, i.purpose], ['Bisma from ScaleJade', FROM, 'teams@own.example', [next.email], 'smtp.bulko.io', 'prospecting'])
+  assert.deepEqual([i.from_name, i.from, i.reply_to, i.to, i.send_via, i.purpose], ['Raka Example', FROM, 'teams@own.example', [next.email], 'smtp.bulko.io', 'prospecting'])
   const a = await reserve(d.id)
   assert.equal(a.state, 'reserved')
-  assert.deepEqual(a.transport, { smtp_host: 'smtp.bulko.io', from_name: 'Bisma from ScaleJade', reply_to: 'teams@own.example', inbox_mode: 'shared', mailbox: 'teams@own.example' })
+  assert.deepEqual(a.transport, { smtp_host: 'smtp.bulko.io', from_name: 'Raka Example', reply_to: 'teams@own.example', inbox_mode: 'shared', mailbox: 'teams@own.example' })
   assert.ok(a.route_version > 1 && q)
 })
 

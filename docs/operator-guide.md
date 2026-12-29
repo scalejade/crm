@@ -171,7 +171,10 @@ mail) refuse everybody who has not been in contact with us, and since upgrade 00
 - **Record evidence** asks what you saw, where and until when it is valid. A simulated result never counts. Published DNS doesn't prove that a
   received message passed.
 - Nothing switches itself on. When everything is there, the approver presses the button and writes down the launch decision.
-- Changing the provider, mailbox, address or visible name switches the route off, voids its evidence and withdraws unused approvals.
+- Changing the provider, server, domain or mailbox switches the route off, voids its evidence and withdraws unused approvals.
+- **Sender identities** lists every agent with address, name and signature. *Prepare missing* fills in the ones that aren't there, all switched off. Only Raka's can be switched on, because
+  only Raka may write cold emails. A changed identity withdraws the approvals of that sender, and a new address needs its own evidence. The founder's and the general address go into
+  *Reserved addresses* under *Provider and addresses*.
 - With Bulko the page shows **Sending**, **Receiving answers** and **Delivery reports** separately, each with one next step.
 - **Countries** start as *not reviewed*, and nobody there is written to. Record what you or your adviser concluded, with sources and an expiry date.
   Keep *only with permission* unless the review says otherwise.

@@ -21,7 +21,7 @@ export interface ReviewItem {
 
 /** Which side of the route a requirement is about, to show what is unhealthy. */
 export const SIDES: [string, string, readonly string[]][] = [
-  ['outbound', 'Sending', ['route', 'setup', 'sender_consent', 'sender_identity', 'spf', 'dkim', 'dmarc', 'outbound', 'provider_terms', 'auth_received']],
+  ['outbound', 'Sending', ['route', 'setup', 'sender_identity', 'spf', 'dkim', 'dmarc', 'outbound', 'provider_terms', 'auth_received']],
   ['inbound', 'Receiving answers', ['inbox', 'receiving_terms', 'reply_test', 'direct_reply', 'optout_test']],
   ['webhook', 'Delivery reports', ['webhook', 'bounce_test']],
   ['decision', 'Decisions', ['approver', 'cold_switch', 'test_inboxes', 'lark_approval', 'market']],
@@ -33,6 +33,18 @@ export function sides(requirements: { key: string; problem: string | null; fix: 
     const open = mine.filter(r => r.problem)
     return { key, label, total: mine.length, open: open.length, next: open[0] ?? null, checked_at: mine.map(r => r.last?.checked_at).filter(Boolean).sort().at(-1) ?? null }
   }).filter(s => s.total)
+}
+
+/** The agents under their full names, with an honest description. A signature always says that it is an AI. */
+const AGENTS: Record<string, [name: string, role: string]> = {
+  nadia: ['Nadia Tan', 'AI sales coordinator'], raka: ['Raka Wijaya', 'AI business development representative'], maya: ['Maya Santoso', 'AI solutions assistant'],
+  adrian: ['Adrian Lim', 'AI account representative'], clara: ['Clara Setiawan', 'AI sales operations assistant'], victoria: ['Victoria Chen', 'AI finance and operations assistant'],
+  daniel: ['Daniel Hartono', 'AI project coordinator'],
+}
+/** What to propose for an agent without an identity. The database starts it switched off. */
+export function proposedSender(agent: { owner: string; name: string }, route: { sender_domain: string | null }) {
+  const [display_name, role] = AGENTS[agent.owner] ?? [agent.name, 'AI assistant']
+  return { owner: agent.owner, address: route.sender_domain ? `${agent.owner}@${route.sender_domain}` : '', display_name, signature: `${display_name}\n${role}, ScaleJade` }
 }
 
 export const RANKS: Record<number, string> = { 1: 'Conversation', 2: 'First contact', 3: 'Follow-up' }

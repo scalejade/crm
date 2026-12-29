@@ -25,10 +25,10 @@ export async function emptyDatabase() {
   return pg
 }
 
-/** Fresh CRM with an admin, an ordinary member and the five agents. */
+/** Fresh CRM with an admin, an ordinary member and the five agents. `files`: names in supabase/, or SQL text. */
 export async function openCrm(files = ['setup.sql']) {
   const pg = await emptyDatabase()
-  for (const f of files) await pg.exec(sqlFile(f))
+  for (const f of files) await pg.exec(f.endsWith('.sql') ? sqlFile(f) : f)
   await pg.exec(`
     INSERT INTO auth.users (id, email) VALUES ('${USERS.admin}', 'admin@example.test'), ('${USERS.member}', 'member@example.test');
     UPDATE crm.team_members SET auth_user_id = '${USERS.admin}' WHERE key = 'admin';
@@ -98,23 +98,27 @@ export async function openCrm(files = ['setup.sql']) {
    */
   crm.transport = async (extra = {}) => {
     const r = (await crm.call('service', 'outreach_state')).routes.find(x => x.key === 'outreach')
-    return { smtp_host: r.smtp_host, mailbox: r.mailbox, inbox_mode: r.inbox_mode, route_version: r.version, from_name: r.senders[0].display_name, reply_to: r.senders[0].reply_to, ...extra }
+    const s = r.senders.find(x => x.owner === 'raka')
+    return { smtp_host: r.smtp_host, mailbox: r.mailbox, inbox_mode: r.inbox_mode, route_version: r.version, from_name: s.display_name, reply_to: s.reply_to, ...extra }
   }
+  /** The fictional sender identity of one agent. Only Raka's is switched on. */
+  const identity = key => { const name = key[0].toUpperCase() + key.slice(1); return { owner: key, address: `${key}@team.example`, reply_to: 'teams@own.example', display_name: `${name} Example`, signature: `${name} Example\nAI assistant, ScaleJade`, enabled: key === 'raka' } }
+  crm.identity = identity
   crm.openSplit = async ({ mode = 'live', approver = 'admin', route = {}, sender = {}, ...rest } = {}) => {
     const admin = (fn, ...args) => crm.call('service', fn, ...args, 'admin')
     await admin('save_outreach_route', { key: 'outreach', provider: 'Bulko (fictional)', smtp_host: 'smtp.bulko.io', sender_domain: 'team.example', inbound_provider: 'Hostinger (fictional)', mailbox: 'teams@own.example', inbox_mode: 'shared',
-      senders: [{ owner: 'raka', address: 'bisma@team.example', reply_to: 'teams@own.example', display_name: 'Bisma from ScaleJade', signature: 'Bisma\nScaleJade', ...sender }],
+      reserved_addresses: ['bisma@team.example', 'hello@team.example'],
+      senders: ['raka', 'nadia', 'maya', 'adrian', 'clara'].map(key => ({ ...identity(key), reply_to: route.mailbox ?? 'teams@own.example', ...(key === 'raka' && sender) })),
       daily_limit: 500, min_gap_minutes: 0, approval_days: 30, test_recipients: ['test@own.example'], ...route, ...rest })
     for (const key of ['provider_terms', 'receiving_terms', 'sender_identity', 'spf', 'dkim', 'dmarc', 'auth_received', 'reply_test', 'direct_reply', 'bounce_test', 'optout_test', 'lark_approval']) {
       const basis = { provider_terms: 'document', auth_received: 'received_message' }[key] ?? 'observed'
-      await admin('record_outreach_check', { route_key: 'outreach', key, status: 'pass', basis, evidence: 'Fictional evidence for a test', source_url: 'https://provider.example/terms' })
+      await admin('record_outreach_check', { route_key: 'outreach', key, sender: sender.address ?? 'raka@team.example', status: 'pass', basis, evidence: 'Fictional evidence for a test', source_url: 'https://provider.example/terms' })
     }
-    await crm.call('service', 'record_outreach_check', { route_key: 'outreach', key: 'sender_consent', status: 'pass', basis: 'observed', evidence: 'Fictional consent for a test' }, approver)
     await crm.allowMarket('SG')
     const t = await crm.transport()
-    const [s] = (await crm.call('service', 'outreach_state')).routes.find(x => x.key === 'outreach').senders
+    const { senders } = (await crm.call('service', 'outreach_state')).routes.find(x => x.key === 'outreach')
     await crm.call('service', 'report_outreach_health', { mailboxes: [{ route_key: 'outreach', ok: true, outbound: { ok: true },
-      setup: { smtp_host: t.smtp_host, mailbox: t.mailbox, inbox_mode: t.inbox_mode, senders: [{ owner: s.owner, address: s.address, from_name: s.display_name, reply_to: s.reply_to }] } }] }, 'nadia')
+      setup: { smtp_host: t.smtp_host, mailbox: t.mailbox, inbox_mode: t.inbox_mode, senders: senders.map(s => ({ owner: s.owner, address: s.address, from_name: s.display_name, reply_to: s.reply_to })) } }] }, 'nadia')
     await crm.call('service', 'receive_provider_event', 'bulko', { event_id: 'evt_test', type: 'delivered', is_test: true })
     await crm.pg.exec(`UPDATE crm.outreach_health SET last_ok_at = '2100-01-01', outbound_ok_at = '2100-01-01' WHERE route_key = 'outreach'; UPDATE crm.outreach_checks SET expires_at = '2100-01-01' WHERE route_key = 'outreach'`)
     if (mode !== 'off') await crm.call('service', 'set_outreach_mode', 'outreach', mode, 'Fictional launch decision', approver)

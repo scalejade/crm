@@ -2283,6 +2283,29 @@
       }
     },
     {
+      "id": "outreach-sender-person",
+      "description": "A sender identity belongs to an agent. Nobody sends cold email as a person.",
+      "request": {
+        "auth": "human",
+        "method": "PATCH",
+        "path": "/outreach/settings/",
+        "body": {
+          "sender": {
+            "owner": "admin",
+            "address": "admin@team.example",
+            "display_name": "Admin",
+            "signature": "Admin"
+          }
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "<any>"
+        }
+      }
+    },
+    {
       "id": "outreach-weekly",
       "description": "Counts for a period. Unknown is null, not zero.",
       "request": {

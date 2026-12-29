@@ -83,7 +83,7 @@ components:
               purpose: { type: string, enum: [correspondence, prospecting] }
               mode: { type: string, enum: ['off', controlled_test, live] }
               paused: { type: boolean }
-              version: { type: integer, description: 'Changes with the provider, server, domain, mailbox, inbox mode or a sender. Approvals and evidence belong to one version.' }
+              version: { type: integer, description: 'Changes with the provider, server, domain, mailbox, inbox mode, or a replaced list of senders. Approvals and evidence belong to one version.' }
               provider: { type: [string, 'null'], description: Who sends }
               smtp_host: { type: [string, 'null'], description: 'The sending server. When set, every reservation has to carry a matching `transport`.' }
               sender_domain: { type: [string, 'null'] }
@@ -95,7 +95,8 @@ components:
                 type: array
                 items:
                   type: object
-                  properties: { owner: { type: string }, address: { type: string }, reply_to: { type: string }, display_name: { type: [string, 'null'] }, signature: { type: [string, 'null'] } }
+                  properties: { owner: { type: string }, address: { type: string }, reply_to: { type: string }, display_name: { type: [string, 'null'] }, signature: { type: [string, 'null'] }, enabled: { type: boolean, description: Nothing leaves from an address that is switched off }, may_send: { type: boolean, description: Whether this agent may write cold emails at all } }
+              reserved_addresses: { type: array, items: { type: string }, description: Addresses of the sending domain no agent uses }
     Error:
       type: object
       required: [error]
@@ -1194,7 +1195,7 @@ paths:
 
   /outreach/settings:
     patch:
-      summary: Change exactly one of route, mode, check, market or control (signed-in admins)
+      summary: Change exactly one of route, sender, mode, check, market or control (signed-in admins)
       security:
         - userToken: []
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
@@ -1218,11 +1219,23 @@ paths:
                     inbound_provider: { type: string }
                     inbox_mode: { type: string, enum: [dedicated, shared] }
                     mailbox: { type: string }
-                    senders: { type: array, items: { type: object, required: [owner, address], properties: { owner: { type: string }, address: { type: string }, reply_to: { type: string }, display_name: { type: string }, signature: { type: string } } } }
+                    senders: { type: array, items: { type: object, required: [owner, address], properties: { owner: { type: string }, address: { type: string }, reply_to: { type: string }, display_name: { type: string }, signature: { type: string }, enabled: { type: boolean } } } }
+                    reserved_addresses: { type: array, items: { type: string }, description: No agent can use these as its sender }
                     test_recipients: { type: array, items: { type: string } }
                     daily_limit: { type: integer, minimum: 1, maximum: 500 }
                     min_gap_minutes: { type: integer, minimum: 0, maximum: 240 }
                     approval_days: { type: integer, minimum: 1, maximum: 30 }
+                sender:
+                  type: object
+                  description: The identity of one agent on the outreach route. What is left out stays; a new one starts switched off.
+                  required: [owner]
+                  properties:
+                    owner: { type: string }
+                    address: { type: string }
+                    reply_to: { type: string }
+                    display_name: { type: string, description: The agent's own name }
+                    signature: { type: string, description: Carries the name and says that it is an AI }
+                    enabled: { type: boolean, description: Refused for an agent that may not write cold emails }
                 mode:
                   type: object
                   required: [route, mode]
@@ -1232,7 +1245,8 @@ paths:
                   required: [route_key, key, status, basis, evidence]
                   properties:
                     route_key: { type: string }
-                    key: { type: string, enum: [provider_terms, sender_identity, spf, dkim, dmarc, auth_received, reply_test, bounce_test, optout_test, lark_approval, sender_consent, receiving_terms, direct_reply] }
+                    key: { type: string, enum: [provider_terms, sender_identity, spf, dkim, dmarc, auth_received, reply_test, bounce_test, optout_test, lark_approval, receiving_terms, direct_reply] }
+                    sender: { type: string, description: 'The sender address, for sender_identity and direct_reply on a route with its own sending server' }
                     status: { type: string, enum: [pass, fail] }
                     basis: { type: string, enum: [document, dns, received_message, observed, simulated] }
                     evidence: { type: string }
