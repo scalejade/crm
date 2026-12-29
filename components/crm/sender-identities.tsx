@@ -2,7 +2,7 @@
 
 import { callV1 } from '@/lib/v1-client'
 import type { Row } from '@/lib/crm-db'
-import { proposedSender } from '@/lib/outreach'
+import { PURPOSES, proposedSender } from '@/lib/outreach'
 import { Panel, type FormSpec } from '@/components/crm/ui'
 import { Button } from '@/components/ui/button'
 
@@ -10,7 +10,7 @@ const save = (sender: Row) => callV1('/outreach/settings', { sender }, 'PATCH')
 
 /**
  * One sender identity per agent: address, name, signature, on or off. An identity gives no permission, so most
- * of them can only be prepared here. The database refuses what this screen does not offer.
+ * of them can only be prepared here. Permission, verification, readiness and the live route are shown apart. The database refuses what this screen does not offer.
  */
 export function SenderIdentities({ route, senders, onForm, onCheck }: { route: Row; senders: Row[]; onForm: (f: FormSpec) => void; onCheck: (key: string, address: string) => void }) {
   const missing = senders.filter(s => !s.address)
@@ -22,7 +22,7 @@ export function SenderIdentities({ route, senders, onForm, onCheck }: { route: R
         { key: 'address', label: 'Sender address', initial: p.address, required: true, hint: route.sender_domain ? `In ${route.sender_domain}` : undefined },
         { key: 'display_name', label: 'Name the recipient sees', initial: p.display_name ?? '', required: true, hint: 'The agent’s own name, never a person’s' },
         ...(route.inbox_mode === 'shared' ? [] : [{ key: 'reply_to', label: 'Reply address', initial: s.reply_to ?? route.mailbox ?? '', required: true }]),
-        { key: 'signature', label: 'Signature', type: 'textarea' as const, initial: p.signature ?? '', required: true, hint: 'Has the name and says that it is an AI. An email without exactly this text cannot be put up for approval.' },
+        { key: 'signature', label: 'Signature', type: 'textarea' as const, initial: p.signature ?? '', required: true, hint: 'Starts with the name and says that it is an AI. Every email of this agent, also ordinary mail, has to end with exactly this text.' },
       ],
       run: v => save({ ...v, owner: s.owner }),
     }
@@ -55,8 +55,12 @@ export function SenderIdentities({ route, senders, onForm, onCheck }: { route: R
           <li key={s.owner} className="px-4 py-2.5 flex flex-wrap items-start gap-x-3 gap-y-1 text-xs">
             <div className="flex-1 min-w-56 space-y-0.5">
               <p className="text-zinc-200 break-words">{s.display_name ?? s.name}{s.address && <span className="text-zinc-400"> &lt;{s.address}&gt;</span>} <span className={tone}>· {text}</span></p>
+              <p className="text-zinc-500">{s.role ? `${s.role}. ` : ''}{s.purposes && `Writes to: ${s.purposes.length ? s.purposes.map((x: string) => PURPOSES[x] ?? x).join('; ') : 'nobody'}.`}</p>
               {s.refused && <p className="text-zinc-500">Cannot be switched on: {s.refused}.</p>}
-              {s.address && <p className="text-zinc-500">Answers go to {s.reply_to}. Signature: {(s.signature ?? 'none').split('\n').join(' / ')}{s.sent > 0 && `. ${s.sent} sent`}</p>}
+              {s.address && <p className="text-zinc-500">Answers go to {s.reply_to}. Signature: {(s.signature ?? 'none').split('\n').filter(Boolean).join(' / ')}{s.sent > 0 && `. ${s.sent} sent`}</p>}
+              {s.address && s.version && (
+                <p className="text-zinc-500">Address {s.verified ? 'verified' : 'not verified yet'}{s.verified_at && ` (last checked ${new Date(s.verified_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })})`} · {s.ready ? 'ready' : 'not ready'} · {s.live ? 'can send approved emails now' : 'sends nothing now'} · version {s.version}</p>
+              )}
               {s.differs && (s.enabled || s.differs.includes('another')) && <p className={s.enabled ? 'text-amber-300' : 'text-zinc-500'}>Not the same in both systems: {s.differs}.</p>}
               {s.enabled && s.checks && checks.map(([key, label]) => (
                 <p key={key} className={s.checks[key] ? 'text-amber-300' : 'text-emerald-300'}>{label}: {s.checks[key] ?? 'in order'} <button type="button" className="text-indigo-400 underline" onClick={() => onCheck(key, s.address)}>Record evidence</button></p>

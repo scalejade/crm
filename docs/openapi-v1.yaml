@@ -300,7 +300,7 @@ components:
         event_id: { type: string, format: uuid }
         type:
           type: string
-          enum: [lead.created, deal.created, deal.stage_changed, deal.owner_changed, deal.closed, buyer.replied,
+          enum: [lead.created, deal.created, deal.stage_changed, deal.owner_changed, lead.owner_changed, deal.closed, buyer.replied,
                  deal.handoff_ready, contact.suppressed, follow_up.created, follow_up.updated, follow_up.overdue,
                  draft.revised, draft.sent, proposal.sent, approval.requested, approval.decided, duplicate.resolved,
                  cold_outreach.updated]
@@ -763,9 +763,34 @@ paths:
         '409': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
 
+  /conversations/transfer:
+    post:
+      summary: Hand a conversation to another agent
+      description: >-
+        Moves the owner of a lead or deal with its open follow-ups, withdraws what the previous owner had open and records the
+        handover. Raka hands his own to adrian, adrian his own to nadia, nadia any; other agents none. Nothing goes to the buyer.
+      parameters: [{ $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/TaskRef' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to, reason]
+              properties:
+                lead_id: { type: string, format: uuid }
+                deal_id: { type: string, format: uuid }
+                to: { type: string, enum: [raka, adrian, nadia] }
+                kind: { type: string, enum: [routine, partnership, executive, high_value, escalation, requested], default: routine }
+                reason: { type: string, minLength: 5 }
+      responses:
+        '200': { description: 'Who had it and who has it now. changed is false for a repeat.', content: { application/json: { schema: { $ref: '#/components/schemas/DataResponse' } } } }
+        default: { $ref: '#/components/responses/Error' }
+
   /drafts:
     post:
       summary: Create draft with revision 1
+      description: An agent writes only in its own name, for a conversation it owns, and within its purposes. Anything else is refused with 403 or 422.
       parameters: [{ $ref: '#/components/parameters/Actor' }, { $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/TaskRef' }]
       requestBody:
         required: true

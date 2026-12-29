@@ -8,6 +8,7 @@ const UPGRADE_2 = 'upgrades/002-integration.sql'
 const UPGRADE_3 = 'upgrades/003-cold-follow-ups.sql'
 const UPGRADE_4 = 'upgrades/004-outreach-readiness.sql'
 const UPGRADE_5 = 'upgrades/005-split-transport.sql'
+const UPGRADE_6 = 'upgrades/006-sales-permissions.sql'
 const setup = sqlFile('setup.sql')
 const marker = setup.indexOf('-- PART 7 · Commercial CRM')
 // The schema as it was before Part 7. Function bodies updated in place still work without the
@@ -34,8 +35,8 @@ async function build(...scripts) {
 
 test('clean install, upgrade and re-runs give the same schema', async () => {
   const [clean, twice, upgraded, upgradedTwice] = await Promise.all([
-    build(setup), build(setup, setup), build(older, sqlFile(UPGRADE), sqlFile(UPGRADE_2), sqlFile(UPGRADE_3), sqlFile(UPGRADE_4), sqlFile(UPGRADE_5)),
-    build(older, sqlFile(UPGRADE), sqlFile(UPGRADE), sqlFile(UPGRADE_2), sqlFile(UPGRADE_2), sqlFile(UPGRADE_3), sqlFile(UPGRADE_3), sqlFile(UPGRADE_4), sqlFile(UPGRADE_4), sqlFile(UPGRADE_5), sqlFile(UPGRADE_5), setup),
+    build(setup), build(setup, setup), build(older, sqlFile(UPGRADE), sqlFile(UPGRADE_2), sqlFile(UPGRADE_3), sqlFile(UPGRADE_4), sqlFile(UPGRADE_5), sqlFile(UPGRADE_6)),
+    build(older, sqlFile(UPGRADE), sqlFile(UPGRADE), sqlFile(UPGRADE_2), sqlFile(UPGRADE_2), sqlFile(UPGRADE_3), sqlFile(UPGRADE_3), sqlFile(UPGRADE_4), sqlFile(UPGRADE_4), sqlFile(UPGRADE_5), sqlFile(UPGRADE_5), sqlFile(UPGRADE_6), sqlFile(UPGRADE_6), setup),
   ])
   assert.ok(clean.size > 500)
   for (const [label, other] of Object.entries({ twice, upgraded, upgradedTwice })) {
@@ -46,14 +47,15 @@ test('clean install, upgrade and re-runs give the same schema', async () => {
 
 test('the upgrade files contain the same parts and functions as setup.sql', () => {
   const [first, second, third, fourth] = [sqlFile(UPGRADE), sqlFile(UPGRADE_2), sqlFile(UPGRADE_3), sqlFile(UPGRADE_4)]
-  const [marker8, marker9, marker10, marker11] = [setup.indexOf('-- PART 8 · Integration'), setup.indexOf('-- PART 9 · Cold email'), setup.indexOf('-- PART 10 · Outreach'), setup.indexOf('-- PART 11 · Split')]
+  const [marker8, marker9, marker10, marker11, marker12] = [setup.indexOf('-- PART 8 · Integration'), setup.indexOf('-- PART 9 · Cold email'), setup.indexOf('-- PART 10 · Outreach'), setup.indexOf('-- PART 11 · Split'), setup.indexOf('-- PART 12 · Who writes')]
   const until = next => setup.lastIndexOf('\n', setup.lastIndexOf('-- ═', next - 5))
   const part7 = setup.slice(marker, until(marker8)).trim()
   assert.ok(first.includes(part7), 'Part 7 differs')
   assert.ok(second.includes(setup.slice(marker8, until(marker9)).trim()), 'Part 8 differs')
   assert.ok(third.includes(setup.slice(marker9, until(marker10)).trim()), 'Part 9 differs')
   assert.ok(fourth.includes(setup.slice(marker10, until(marker11)).trim()), 'Part 10 differs')
-  assert.ok(sqlFile(UPGRADE_5).includes(setup.slice(marker11).trim()), 'Part 11 differs')
+  assert.ok(sqlFile(UPGRADE_5).includes(setup.slice(marker11, until(marker12)).trim()), 'Part 11 differs')
+  assert.ok(sqlFile(UPGRADE_6).includes(setup.slice(marker12).trim()), 'Part 12 differs')
   const functions = text => text.match(/CREATE OR REPLACE FUNCTION crm\.[\s\S]*?\n(?:END;\n)?\$\$;/g)
   const name = f => f.match(/FUNCTION crm\.(\w+)/)[1]
   const newest = functions(fourth.slice(0, fourth.indexOf('-- PART 10 · Outreach')))
@@ -79,6 +81,7 @@ test('no function raises 40001: PostgREST would retry it forever instead of answ
   assert.ok(!/ERRCODE = '(serialization_failure|40001)'/.test(sqlFile(UPGRADE_3)))
   assert.ok(!/ERRCODE = '(serialization_failure|40001)'/.test(sqlFile(UPGRADE_4)))
   assert.ok(!/ERRCODE = '(serialization_failure|40001)'/.test(sqlFile(UPGRADE_5)))
+  assert.ok(!/ERRCODE = '(serialization_failure|40001)'/.test(sqlFile(UPGRADE_6)))
 })
 
 test('the second upgrade changes no existing row and accepts one page with two projects', async () => {

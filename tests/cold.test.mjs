@@ -276,6 +276,7 @@ test('excluded workflows are refused as cold outreach and still work as before',
   for (const lead of [{ source_type: 'inbound' }, { source_type: 'referral' }, { source_type: 'marketplace' }, { source_type: 'procurement' }, { source_type: 'forwarded_brief' }, { acquisition_channel: 'referral' }]) {
     const p = await person(lead)
     await refused(propose(p), /not a cold approach/)
+    await crm.owns(p.lead, 'adrian')
     const d = await draft(p, null, { owner: 'adrian' })            // the ordinary route
     assert.equal(d.cold_thread_id, null)
     await approve(d.id)
@@ -327,6 +328,7 @@ test('an ordinary draft can be marked as the cold email before it is sent, and u
   await refused(reserve(d.id), /belongs to another route/)          // and never from the outreach address
   assert.equal((await reserve(d.id, 1, 'office@mail.example')).state, 'reserved')             // an ordinary email again
   const theirs = await person()
+  await crm.owns(theirs.lead, 'adrian')
   await refused(propose(theirs, { draft_id: (await draft(theirs, null, { owner: 'adrian' })).id }, 'admin'), /sent as Raka/)
 })
 
@@ -384,7 +386,7 @@ test('a reply on any channel pauses an approved, unsent email; the signal decide
     if (signal === 'positive') assert.equal(lead.owner, 'adrian')
     if (signal === 'rejection') assert.equal(lead.status, 'skipped')
     // Once they have answered, an ordinary reply is allowed again.
-    if (signal === 'neutral') await draft(s.p, null, { owner: 'adrian' })
+    if (signal === 'neutral') await draft(s.p, null)
     if (expected[0] === 'paused') await refused(act(s.id, 'resume'), /the buyer answered/)
   }
 })

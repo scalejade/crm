@@ -18,7 +18,7 @@ export async function GET(req: NextRequest, ctx: RouteContext<'/api/v1/deals/[id
     if (error) throw dbError(error)
     if (!deal) throw new ApiError(404, 'Deal not found')
 
-    const [activities, followUps, drafts, assessments, proposals, history, lead, handoff] = await Promise.all([
+    const [activities, followUps, drafts, assessments, proposals, history, lead, handoff, handoffs] = await Promise.all([
       client.from('activities').select('*').eq('deal_id', id).order('occurred_at', { ascending: false }).limit(activityLimit),
       client.from('follow_ups').select('*').eq('deal_id', id).in('status', ['open', 'paused']).order('due_at'),
       client.from('sales_drafts').select('*, sales_draft_revisions(*), approvals(*)').eq('deal_id', id).not('status', 'in', '(sent,cancelled)'),
@@ -29,8 +29,9 @@ export async function GET(req: NextRequest, ctx: RouteContext<'/api/v1/deals/[id
         ? client.from('leads').select('*, lead_evidence(*), website_enquiries(intent, locale, service, origin_path, organization, budget_text, currency, timeline, received_at)').eq('id', deal.lead_id).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
       client.from('delivery_handoffs').select('*').eq('deal_id', id).maybeSingle(),
+      client.rpc('conversation_handoffs', { p_lead: deal.lead_id ?? null, p_deal: id }),
     ])
-    for (const r of [activities, followUps, drafts, assessments, proposals, history, lead, handoff]) if (r.error) throw dbError(r.error)
+    for (const r of [activities, followUps, drafts, assessments, proposals, history, lead, handoff, handoffs]) if (r.error) throw dbError(r.error)
 
     // Keep only the current revision of each draft and the latest assessment per kind.
     const currentDrafts = (drafts.data ?? []).map((d: Record<string, unknown> & { sales_draft_revisions: { revision: number }[]; approvals: { revision: number }[] }) => ({
@@ -70,6 +71,7 @@ export async function GET(req: NextRequest, ctx: RouteContext<'/api/v1/deals/[id
           assessments: Object.fromEntries(latest),
           proposals: proposals.data,
           stage_history: history.data,
+          handoffs: handoffs.data,
           delivery_handoff: handoff.data,
         },
       },

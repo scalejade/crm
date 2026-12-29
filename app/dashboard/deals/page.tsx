@@ -10,6 +10,7 @@ import {
 } from '@/lib/commercial'
 import { useIsAdmin } from '@/lib/role-context'
 import { DealForm, LostDialog, STAGES } from '@/components/crm/deal-form'
+import { Handovers } from '@/components/crm/handovers'
 import { DealMoney } from '@/components/crm/deal-money'
 import { BriefSummary } from '@/components/crm/classification'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -279,6 +280,8 @@ function DealDetail() {
         {panel === 'activity' && <LogActivity deal={deal} onDone={() => { setPanel(''); load() }} />}
         {panel === 'follow-up' && <AddFollowUp deal={deal} onDone={() => { setPanel(''); load() }} />}
       </header>
+
+      <Handovers path={`/deals/${deal.id}/context?activities=1`} version={deal.version} />
 
       {d.handoff && (
         <section className="bg-emerald-950/30 border border-emerald-800/50 rounded-xl p-4 space-y-2 text-sm">

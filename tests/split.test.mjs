@@ -74,7 +74,7 @@ test('the settings refuse what would mix up sending and receiving', async () => 
 
 test('changing the visible name, the server or the inbox closes the route and withdraws approvals', async () => {
   const { d } = await approved()
-  await route({ senders: [{ owner: 'raka', address: FROM, reply_to: 'teams@own.example', display_name: 'Raka of ScaleJade', signature: SIGNED }] })
+  await route({ senders: [{ owner: 'raka', address: FROM, reply_to: 'teams@own.example', display_name: 'Raka of ScaleJade', signature: 'Raka of ScaleJade\nAI assistant, ScaleJade' }] })
   assert.equal((await call('outreach_state')).routes.find(r => r.key === 'outreach').mode, 'off')
   assert.equal((await crm.one('service', 'SELECT status FROM crm.approvals WHERE draft_id = $1', [d.id])).status, 'expired')
   await refused(call('set_outreach_mode', 'outreach', 'live', 'Fictional launch decision', 'admin'), /not ready: /)

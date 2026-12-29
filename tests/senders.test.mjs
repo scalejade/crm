@@ -61,7 +61,8 @@ test('every agent has its own identity, and all answers go to one mailbox', asyn
 
 test('an identity gives no permission: only Raka can be switched on, and only for himself', async () => {
   await refused(sender({ owner: 'adrian', enabled: true }), /cannot be switched on: answers interested buyers from the ordinary address/)
-  for (const owner of ['nadia', 'maya', 'clara']) await refused(sender({ owner, enabled: true }), /cannot be switched on: has no permission to write cold emails/)
+  await refused(sender({ owner: 'nadia', enabled: true }), /cannot be switched on: writes strategic correspondence from the ordinary address and no cold emails/)
+  for (const owner of ['maya', 'clara']) await refused(sender({ owner, enabled: true }), /cannot be switched on: has no permission to write to buyers/)
   await refused(route({ senders: [crm.identity('raka'), { ...crm.identity('nadia'), enabled: true }] }), /nadia cannot be switched on/)
   const { d } = { d: await cold(await person()) }
   await decide(await request(d))
@@ -89,6 +90,11 @@ test('a new identity starts switched off, with the text the screen proposes', as
     assert.deepEqual([s.enabled, s.address, s.reply_to], [false, `${owner}@team.example`, 'teams@own.example'])
   }
   assert.equal((await status('raka')).display_name, 'Raka Wijaya')
+  assert.equal((await status('nadia')).signature, 'Nadia Tan\nAI Head of Sales\nScaleJade\n\nscalejade.com\nJakarta · Singapore')
+  // The proposed signature passes the rules for a cold email.
+  await sender({ owner: 'raka', enabled: true })
+  assert.equal((await request(await cold(await person(), (await status('raka')).signature))).send_from, RAKA)
+  await sender({ owner: 'raka', enabled: false })
   assert.match((await crm.service(`SELECT problem FROM crm.outreach_requirements('outreach') WHERE key = 'route'`).catch(() => crm.pg.query(`SELECT problem FROM crm.outreach_requirements('outreach') WHERE key = 'route'`).then(r => r.rows)))[0].problem, /Raka is switched off/)
 })
 
@@ -125,9 +131,11 @@ test('a follow-up comes from the sender that started the conversation', async ()
   await at('2027-01-11T02:00:00Z')
   const say = signature => `Something new about the warehouse, ${words(p.email)}. Reply "no" and I will not write again.\n\n${signature}`
   const second = await write(p, 'raka', say(crm.identity('raka').signature), first.cold_thread_id)
-  await sender({ owner: 'raka', display_name: 'Raka of ScaleJade' })
+  const other = 'Raka of ScaleJade\nAI assistant, ScaleJade'
+  await refused(sender({ owner: 'raka', display_name: 'Raka of ScaleJade' }), /the first line of the signature is the name the recipient sees: Raka of ScaleJade/)
+  await sender({ owner: 'raka', display_name: 'Raka of ScaleJade', signature: other })
   await refused(request(second), /started by Raka Example <raka@team\.example>; a follow-up cannot come from another sender/)
-  await sender({ owner: 'raka', display_name: 'Raka Example' })
+  await sender({ owner: 'raka', display_name: 'Raka Example', signature: crm.identity('raka').signature })
   assert.equal((await request(second)).send_from, RAKA)
   await sender({ owner: 'raka', address: 'raka.example@team.example' })
   await refused(request(second), /cannot come from another sender/)
@@ -138,13 +146,14 @@ test('whoever takes over from Raka says so once, and ordinary mail stays as it w
   await send(await cold(p))
   await crm.service(`INSERT INTO crm.activities (user_id, kind, direction, visibility, lead_id, contact_id, actor, body, provider, provider_account, provider_message_id, buyer_signal) VALUES ($1, 'email', 'inbound', 'delivered', $2, $3, 'raka', 'Asked for a call', 'mailbox', 'teams@own.example', '<answer@buyer.example>', 'positive')`,
     [p.lead.user_id, p.lead.id, p.lead.contact_id])
-  await refused(request(await write(p, 'adrian', 'Thank you. Does Tuesday suit you?\n\nAdrian')), /Raka wrote to this person before\. Say in the email who you are and that you take over from Raka/)
-  const a = await request(await write(p, 'adrian', 'I am Adrian, an AI representative of ScaleJade, and I take over from Raka. Does Tuesday suit you?\n\nAdrian'))
+  await refused(request(await write(p, 'adrian', `Thank you. Does Tuesday suit you?\n\n${crm.identity('adrian').signature}`)), /Raka wrote to this person before\. Say in the email who you are and that you take over from Raka/)
+  const a = await request(await write(p, 'adrian', `I am Adrian, an AI representative of ScaleJade, and I take over from Raka. Does Tuesday suit you?\n\n${crm.identity('adrian').signature}`))
   assert.deepEqual([a.purpose, a.send_route], ['correspondence', 'correspondence'])
   const stranger = await person()
   await crm.service(`INSERT INTO crm.activities (user_id, kind, direction, visibility, lead_id, contact_id, actor, body, provider, provider_account, provider_message_id) VALUES ($1, 'email', 'inbound', 'delivered', $2, $3, 'nadia', 'Wrote first', 'mailbox', 'teams@own.example', '<first@buyer.example>')`,
     [stranger.lead.user_id, stranger.lead.id, stranger.lead.contact_id])
-  assert.equal((await request(await write(stranger, 'adrian', 'Thank you for your question.\n\nAdrian'))).purpose, 'correspondence')
+  await crm.owns(stranger.lead, 'adrian')
+  assert.equal((await request(await write(stranger, 'adrian', `Thank you for your question.\n\n${crm.identity('adrian').signature}`))).purpose, 'correspondence')
 })
 
 test('limits and stops count for all senders together', async () => {

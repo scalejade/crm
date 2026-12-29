@@ -35,7 +35,7 @@ async function acquaintance() {
   return p
 }
 const revise = (id, revision, p, body = text(p.email), subject = 'second warehouse') =>
-  crm.service(`INSERT INTO crm.sales_draft_revisions (draft_id, revision, channel, recipients, subject, body, created_by, cold_rationale) VALUES ($1, $2, 'email', $3, $4, $5, 'raka', $6)`,
+  crm.service(`INSERT INTO crm.sales_draft_revisions (draft_id, revision, channel, recipients, subject, body, created_by, cold_rationale) SELECT $1, $2, 'email', $3, $4, $5, owner, $6 FROM crm.sales_drafts WHERE id = $1`,
     [id, revision, JSON.stringify([{ address: p.email }]), subject, body, JSON.stringify({ ...SIGNAL, whats_new: 'First email', why_now: 'It is new' })])
 async function draft(p, { cold = true, owner = 'raka', body, subject } = {}) {
   const t = cold ? await call('propose_cold_outreach', { lead_id: p.lead.id, segment: 'startup_sme', ...SIGNAL }, 'raka') : null
@@ -95,6 +95,7 @@ test('a route opens only step by step, on evidence, and only by the approver', a
 
 test('a first approach nobody marked as cold does not go out, whatever its label or sender', async () => {
   const p = await person({ source_type: 'referral', agent_objective_ref: 'O-1' }) // the label is wrong: a search found it
+  await crm.owns(p.lead, 'raka')
   const d = await draft(p, { cold: false })
   await decide(await request(d.id), 'approved', { cold: null })
   for (const account of [RAKA, 'raka.wijaya@scalejade.example']) await refused(reserve(d.id, { account }), /first approach|another route/)
@@ -149,6 +150,7 @@ test('a pause holds everything on both routes without losing an approval, and on
   await call('set_outreach_pause', null, true, 'Asked in Lark', 'nadia')
   await refused(reserve(d.id), /sending is paused/, 'PT425')
   const known = await acquaintance()
+  await crm.owns(known.lead, 'raka')
   const o = await draft(known, { cold: false })
   await decide(await request(o.id), 'approved', { cold: null })
   await refused(reserve(o.id, { account: 'raka.wijaya@scalejade.example' }), /sending is paused/, 'PT425')

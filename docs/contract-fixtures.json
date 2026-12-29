@@ -24,7 +24,8 @@
             "cold_follow_ups": false,
             "outreach_gate": true,
             "split_transport": true,
-            "delivery_reports": true
+            "delivery_reports": true,
+            "conversation_ownership": true
           }
         }
       }
@@ -1108,6 +1109,247 @@
       }
     },
     {
+      "id": "draft-other-name",
+      "description": "An agent writes only in its own name.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/drafts/",
+        "body": {
+          "owner": "adrian",
+          "lead_id": "{{lead_id}}",
+          "purpose": "Answer",
+          "channel": "email",
+          "recipients": [
+            {
+              "contact_id": "{{contact_id}}"
+            }
+          ],
+          "subject": "Your question",
+          "body": "Hello Ana, …"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "nadia does not write in the name of adrian"
+        }
+      }
+    },
+    {
+      "id": "draft-other-owner",
+      "description": "Raka has this conversation. It has to be handed over first.",
+      "request": {
+        "auth": "agent:adrian",
+        "method": "POST",
+        "path": "/drafts/",
+        "body": {
+          "owner": "adrian",
+          "lead_id": "{{lead_id}}",
+          "purpose": "Answer",
+          "channel": "email",
+          "recipients": [
+            {
+              "contact_id": "{{contact_id}}"
+            }
+          ],
+          "subject": "Your question",
+          "body": "Hello Ana, …"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "cannot draft: this conversation belongs to raka; it has to be handed over first"
+        }
+      }
+    },
+    {
+      "id": "draft-no-permission",
+      "description": "Clara keeps the records and writes to nobody.",
+      "request": {
+        "auth": "agent:clara",
+        "method": "POST",
+        "path": "/drafts/",
+        "body": {
+          "owner": "clara",
+          "lead_id": "{{lead_id}}",
+          "purpose": "Answer",
+          "channel": "email",
+          "recipients": [
+            {
+              "contact_id": "{{contact_id}}"
+            }
+          ],
+          "subject": "Your question",
+          "body": "Hello Ana, …"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "error": "cannot draft: Clara has no permission to write to buyers"
+        }
+      }
+    },
+    {
+      "id": "lead-owner-agent",
+      "description": "An owner changes through the handover, never with a plain update.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "PATCH",
+        "path": "/leads/{{lead_id}}/",
+        "body": {
+          "expected_version": 1,
+          "owner": "nadia"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "Agents hand a conversation over with POST /conversations/transfer"
+        }
+      }
+    },
+    {
+      "id": "transfer-denied",
+      "description": "Adrian does not take a conversation from Raka.",
+      "request": {
+        "auth": "agent:adrian",
+        "method": "POST",
+        "path": "/conversations/transfer/",
+        "body": {
+          "lead_id": "{{lead_id}}",
+          "to": "adrian",
+          "reason": "The buyer wants to talk"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "adrian hands his own conversations to nadia and changes no other owner"
+        }
+      }
+    },
+    {
+      "id": "transfer",
+      "description": "Raka hands the conversation to Adrian.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/conversations/transfer/",
+        "body": {
+          "lead_id": "{{lead_id}}",
+          "to": "adrian",
+          "reason": "The buyer wants to talk"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "lead_id": "{{lead_id}}",
+            "deal_id": null,
+            "from": "raka",
+            "to": "adrian",
+            "kind": "routine",
+            "changed": true
+          }
+        }
+      }
+    },
+    {
+      "id": "transfer-again",
+      "description": "A retry changes nothing.",
+      "request": {
+        "auth": "agent:raka",
+        "method": "POST",
+        "path": "/conversations/transfer/",
+        "body": {
+          "lead_id": "{{lead_id}}",
+          "to": "adrian",
+          "reason": "The buyer wants to talk"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "lead_id": "{{lead_id}}",
+            "deal_id": null,
+            "from": "adrian",
+            "to": "adrian",
+            "kind": "routine",
+            "changed": false
+          }
+        }
+      }
+    },
+    {
+      "id": "transfer-strategic",
+      "description": "Nadia takes over a strategic conversation.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "POST",
+        "path": "/conversations/transfer/",
+        "body": {
+          "lead_id": "{{lead_id}}",
+          "to": "nadia",
+          "kind": "partnership",
+          "reason": "They propose a partnership"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "lead_id": "{{lead_id}}",
+            "deal_id": null,
+            "from": "adrian",
+            "to": "nadia",
+            "kind": "partnership",
+            "changed": true
+          }
+        }
+      }
+    },
+    {
+      "id": "transfer-history",
+      "description": "Every handover is on record.",
+      "request": {
+        "auth": "agent:nadia",
+        "method": "GET",
+        "path": "/leads/{{lead_id}}/"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "data": {
+            "owner": "nadia",
+            "handoffs": [
+              {
+                "at": "<time>",
+                "from": "raka",
+                "to": "adrian",
+                "by": "raka",
+                "kind": "routine",
+                "reason": "The buyer wants to talk"
+              },
+              {
+                "at": "<time>",
+                "from": "adrian",
+                "to": "nadia",
+                "by": "nadia",
+                "kind": "partnership",
+                "reason": "They propose a partnership"
+              }
+            ],
+            "...": "…"
+          }
+        }
+      }
+    },
+    {
       "id": "intake",
       "description": "A website enquiry. The receipt is all the website learns.",
       "request": {
@@ -1545,7 +1787,8 @@
             "cold_follow_ups": true,
             "outreach_gate": true,
             "split_transport": true,
-            "delivery_reports": true
+            "delivery_reports": true,
+            "conversation_ownership": true
           }
         }
       }

@@ -105,12 +105,13 @@ These hold for UI edits too, not only API calls.
 | Create follow-up | `POST /follow-ups` | `{action, owner, due_at, time_zone, kind: outreach / reply / internal / reminder, deal_id / lead_id / contact_id, draft_id?}` |
 | List follow-ups | `GET /follow-ups?status=open&due_before=&owner=` | Answers "who needs a reply today?" |
 | Update follow-up | `PATCH /follow-ups/{id}` | `expected_version`. Reschedule, reassign or change status (`done` needs `completion_evidence`, while `paused` and `cancelled` need `status_reason`). |
+| Hand over a conversation | `POST /conversations/transfer` | `{lead_id / deal_id, to: raka / adrian / nadia, reason, kind?: routine / partnership / executive / high_value / escalation / requested}`. See [Who writes and who owns](#who-writes-and-who-owns). |
 | Create draft | `POST /drafts` | `{owner, deal_id / lead_id, purpose, channel, recipients, subject, body, attachments, commercial_terms, follow_up_id?, rationale?, cold_outreach? / cold_thread_id?}` creates revision 1. The last three: see [Cold email follow-ups](#cold-email-follow-ups) |
 | Read draft | `GET /drafts/{id}` | The draft with its `current` revision |
 | Revise draft | `POST /drafts/{id}/revisions` | `revision` must equal `current_revision + 1` |
 | Confirm a manual send | `POST /drafts/{id}/sent` | Any admin (or the agent service with `X-Initiator: <that admin's team key>`, e.g. `admin`). `{revision, sent_at?, provider_account?, provider_message_id?}` |
 | Send email automatically | `POST /drafts/{id}/sent` with `phase` | See [Automated email](#automated-email) |
-| Supported features | `GET /capabilities` | `{data: {draft_send_phases: true, cold_follow_ups: false, outreach_gate: true, split_transport: true, delivery_reports: true}}`. A missing or false value, or `404`, means: do not try. |
+| Supported features | `GET /capabilities` | `{data: {draft_send_phases: true, cold_follow_ups: false, outreach_gate: true, split_transport: true, delivery_reports: true, conversation_ownership: true}}`. A missing or false value, or `404`, means: do not try. |
 | Receive a website enquiry | `POST /intake/website` | See [Website enquiries](#website-enquiries) |
 | Create proposal | `POST /proposals` | New revision. Older unsent revisions are superseded. |
 | Confirm proposal submitted | `POST /proposals/{id}/sent` | Any admin (or `X-Initiator: <admin's team key>`). Needs an approved proposal. Moves the deal to Proposal sent. |
@@ -126,6 +127,29 @@ These hold for UI edits too, not only API calls.
 | Set a person's Lark ID | `PUT /admin/members/{key}/lark` | Admin only, from the CRM. `{lark_user_id: "ou_…" or null}`. Lets that admin approve from Lark cards. |
 | Cold email follow-ups | `/cold-outreach…` | See [Cold email follow-ups](#cold-email-follow-ups) |
 | Deliver events | `POST /outbox/dispatch` | Service token. Call every minute from a scheduler. |
+
+### Who writes and who owns
+
+Checked in the database when a draft is written, when approval is asked and given, and right before the email leaves.
+A CRM without `conversation_ownership` in `/capabilities` does not know these rules.
+
+| Agent | Writes to | Hands over |
+|---|---|---|
+| Raka | First contacts (cold rules) and people he is in touch with | His own to Adrian |
+| Adrian | People we are in touch with, including prices and terms | His own to Nadia |
+| Nadia | People we are in touch with: partnerships, executives, escalations. No prices, discounts, dates or scope, and no first contact | Any |
+| Maya, Clara, Victoria, Daniel | Nobody | None |
+
+- An agent writes and revises only in its own name (`403`), and only while no other agent owns the conversation (`422`,
+  "this conversation belongs to …"). The owner is the owner of the deal, or of the lead while there is no deal.
+- Agents do not change `owner` with `PATCH /leads/{id}` (`403`). `POST /conversations/transfer` does it in one transaction:
+  open follow-ups move, outreach follow-ups and drafts of the previous owner end, their approvals expire, and the handover
+  is on record. `GET /leads/{id}` and `GET /deals/{id}/context` return it as `handoffs`.
+- Somebody who never answered a cold email stays with Raka. A closed deal is not handed over.
+- After a handover the first email of the new owner has to name the previous one ("I take over from Adrian").
+- A positive reply moves the conversation to Adrian, unless Nadia owns it.
+- When a signature is entered for an agent, all its emails carry exactly that text. Changing it withdraws open approvals.
+- `asked_by` on a draft names the admin who asked for it (`X-Initiator`). It approves nothing.
 
 ### Commercial classification (optional)
 
@@ -437,7 +461,7 @@ through `GET /deals/{id}/context`.
 }
 ```
 
-Types: `tool_run.reserved`, `prospecting.requested`, `prospecting.reported`, `lead.created`, `deal.created`, `deal.stage_changed`, `deal.owner_changed`, `deal.closed`,
+Types: `tool_run.reserved`, `prospecting.requested`, `prospecting.reported`, `lead.created`, `deal.created`, `deal.stage_changed`, `deal.owner_changed`, `lead.owner_changed`, `deal.closed`,
 `deal.handoff_ready`, `buyer.replied`, `contact.suppressed`, `follow_up.created`, `follow_up.updated`,
 `follow_up.overdue`, `draft.revised`, `draft.sent`, `proposal.sent`, `approval.requested`,
 `approval.decided`, `duplicate.resolved`, `cold_outreach.updated`.

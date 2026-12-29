@@ -1,6 +1,6 @@
--- Release check for upgrades 004 and 005. It only reads.
+-- Release check for upgrades 004, 005 and 006. It only reads.
 --
--- Run it in the SQL Editor right before 004 and again right after 005, and save both results.
+-- Run it in the SQL Editor right before 004 and again right after 006, and save both results.
 --   keep   the value has to be the same both times: the upgrade changed no existing record
 --   stop   has to be 0 (or 'ok') before you go on
 --   look   for your information
@@ -13,9 +13,9 @@ WITH prints AS (
   UNION ALL SELECT 'deals', count(*), md5(coalesce(string_agg(md5(to_jsonb(t)::TEXT), '' ORDER BY t.id), '')) FROM crm.deals t
   UNION ALL SELECT 'activities', count(*), md5(coalesce(string_agg(md5(to_jsonb(t)::TEXT), '' ORDER BY t.id), '')) FROM crm.activities t
   UNION ALL SELECT 'follow-ups', count(*), md5(coalesce(string_agg(md5(to_jsonb(t)::TEXT), '' ORDER BY t.id), '')) FROM crm.follow_ups t
-  UNION ALL SELECT 'drafts', count(*), md5(coalesce(string_agg(md5((to_jsonb(t) - '{contact_basis,contact_basis_by}'::TEXT[])::TEXT), '' ORDER BY t.id), '')) FROM crm.sales_drafts t
+  UNION ALL SELECT 'drafts', count(*), md5(coalesce(string_agg(md5((to_jsonb(t) - '{contact_basis,contact_basis_by,asked_by}'::TEXT[])::TEXT), '' ORDER BY t.id), '')) FROM crm.sales_drafts t
   UNION ALL SELECT 'draft texts', count(*), md5(coalesce(string_agg(md5(to_jsonb(t)::TEXT), '' ORDER BY t.id), '')) FROM crm.sales_draft_revisions t
-  UNION ALL SELECT 'approvals', count(*), md5(coalesce(string_agg(md5((to_jsonb(t) - '{purpose,send_route,route_version,send_from,reply_to,send_to,from_name,send_via}'::TEXT[])::TEXT), '' ORDER BY t.id), '')) FROM crm.approvals t
+  UNION ALL SELECT 'approvals', count(*), md5(coalesce(string_agg(md5((to_jsonb(t) - '{purpose,send_route,route_version,send_from,reply_to,send_to,from_name,send_via,signature}'::TEXT[])::TEXT), '' ORDER BY t.id), '')) FROM crm.approvals t
   UNION ALL SELECT 'send attempts', count(*), md5(coalesce(string_agg(md5((to_jsonb(t) - '{purpose,route_key,route_mode,gate_at,route_version,transport,delivery,delivery_at,delivery_code}'::TEXT[])::TEXT), '' ORDER BY t.id), '')) FROM crm.draft_send_attempts t
   UNION ALL SELECT 'cold threads', count(*), md5(coalesce(string_agg(md5(to_jsonb(t)::TEXT), '' ORDER BY t.id), '')) FROM crm.cold_threads t
   UNION ALL SELECT 'team', count(*), md5(coalesce(string_agg(md5(to_jsonb(t)::TEXT), '' ORDER BY t.key), '')) FROM crm.team_members t

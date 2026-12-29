@@ -1,4 +1,4 @@
-// The release of upgrades 004 and 005 on a database that is already in use: nothing existing changes, buyers
+// The release of upgrades 004, 005 and 006 on a database that is already in use: nothing existing changes, buyers
 // still get answers, and no cold email leaves, whatever was approved before. Every record is fictional.
 import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
@@ -12,7 +12,7 @@ const refused = (promise, pattern) => assert.rejects(promise, e => { assert.matc
 let crm, buyer, stranger, unmarked, first, second
 
 const call = (fn, ...args) => crm.call('service', fn, ...args)
-const check = async () => (await crm.pg.query(sqlFile('checks/release-004-005.sql'))).rows
+const check = async () => (await crm.pg.query(sqlFile('checks/release-004-006.sql'))).rows
 const kept = rows => rows.filter(r => r.what === 'keep')
 const mid = id => `<draft-${id}-r1@mail.example>`
 const reserve = (d, actor) => call('reserve_draft_send', d.id, 1, actor, 'admin', `${actor}@own.example`, mid(d.id))
@@ -50,6 +50,7 @@ before(async () => {
   first = await check()
   await crm.pg.exec(sqlFile('upgrades/004-outreach-readiness.sql'))
   await crm.pg.exec(sqlFile('upgrades/005-split-transport.sql'))
+  await crm.pg.exec(sqlFile('upgrades/006-sales-permissions.sql'))
   second = await check()
   await clock()
 })
@@ -83,13 +84,19 @@ test('the check names what has to be settled first', async () => {
 })
 
 test('after the upgrade every point is in order, and it says so when one is not', async () => {
-  const after = async () => (await crm.pg.query(sqlFile('checks/after-005.sql'))).rows
+  const after = async () => (await crm.pg.query(sqlFile('checks/after-006.sql'))).rows
   assert.deepEqual((await after()).filter(r => r.result !== 'ok'), [])
-  assert.equal((await after()).length, 8)
+  assert.equal((await after()).length, 11)
   await crm.pg.exec('BEGIN')
   await crm.pg.exec(`UPDATE crm.outreach_control SET draft_preparation = true`)
   assert.deepEqual((await after()).filter(r => r.result !== 'ok').map(r => r.name), ['first drafts are not prepared by themselves'])
   await crm.pg.exec('ROLLBACK')
+  // An approved email of an agent that doesn't own the conversation is named, not lost.
+  await crm.pg.exec('BEGIN')
+  await crm.pg.exec(`ALTER TABLE crm.leads DISABLE TRIGGER USER; UPDATE crm.leads SET owner = 'nadia' WHERE id = (SELECT lead_id FROM crm.sales_drafts WHERE id = '${buyer.id}')`)
+  const [held] = (await after()).filter(r => r.result !== 'ok')
+  await crm.pg.exec('ROLLBACK')
+  assert.match(held.result, /^look: .*\(adrian\): this conversation belongs to nadia/)
 })
 
 test('an answer to a buyer approved before the upgrade still goes out', async () => {
@@ -104,9 +111,10 @@ test('a cold email approved before the upgrade does not, also when nobody marked
   assert.equal((await crm.pg.query(`SELECT count(*)::INT AS n FROM crm.draft_send_attempts WHERE draft_id <> '${buyer.id}'`)).rows[0].n, 0)
 })
 
-test('running both files again changes nothing', async () => {
+test('running all files again changes nothing', async () => {
   const before = await check()
   await crm.pg.exec(sqlFile('upgrades/004-outreach-readiness.sql'))
   await crm.pg.exec(sqlFile('upgrades/005-split-transport.sql'))
+  await crm.pg.exec(sqlFile('upgrades/006-sales-permissions.sql'))
   assert.deepEqual(await check(), before)
 })

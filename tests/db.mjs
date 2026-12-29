@@ -123,6 +123,8 @@ export async function openCrm(files = ['setup.sql']) {
     await crm.pg.exec(`UPDATE crm.outreach_health SET last_ok_at = '2100-01-01', outbound_ok_at = '2100-01-01' WHERE route_key = 'outreach'; UPDATE crm.outreach_checks SET expires_at = '2100-01-01' WHERE route_key = 'outreach'`)
     if (mode !== 'off') await crm.call('service', 'set_outreach_mode', 'outreach', mode, 'Fictional launch decision', approver)
   }
+  /** Who has the conversation, as if it had been assigned that way from the start. */
+  crm.owns = (lead, owner) => crm.service('UPDATE crm.leads SET owner = $2 WHERE id = $1', [lead.id, owner])
   crm.allowMarket = async (country, extra = {}) => {
     await crm.call('service', 'save_outreach_market', { country, status: 'allowed', requires_permission: false, conditions: 'Fictional review', sources: ['https://law.example'], expires_at: '2100-01-01', ...extra }, 'admin')
     await crm.pg.exec(`UPDATE crm.outreach_markets SET expires_at = '2100-01-01' WHERE country = '${country}'`)

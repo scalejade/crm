@@ -52,6 +52,14 @@ export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/v1/leads/[
       patch.commercial_brief = Object.fromEntries(Object.entries({ ...cur?.commercial_brief, ...brief }).filter(([, v]) => v !== null))
     }
 
+    // An owner changes through one door, which moves the drafts and follow-ups and keeps the history.
+    let from: string | null | undefined
+    if ('owner' in patch) {
+      from = (await db().from('leads').select('owner').eq('id', id).maybeSingle()).data?.owner
+      if (from === patch.owner) from = undefined
+      else if (caller.kind === 'service') throw new ApiError(403, 'Agents hand a conversation over with POST /conversations/transfer')
+    }
+
     const { data, error } = await db().from('leads').update(patch).eq('id', id).eq('version', expected).select().maybeSingle()
     if (error) throw dbError(error)
     if (!data) {
@@ -60,6 +68,7 @@ export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/v1/leads/[
       throw new ApiError(409, `Version conflict: expected ${expected}, current ${cur.version}`, { current_version: cur.version })
     }
     await audit(caller, 'lead', id, 'update', patch, body.reason as string | undefined)
+    if (from !== undefined) await audit(caller, 'lead', id, 'handoff', { owner: { from, to: patch.owner } }, body.reason as string | undefined)
     return { body: { data } }
   })(req)
 }

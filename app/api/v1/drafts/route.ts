@@ -1,4 +1,4 @@
-import { authenticate, audit, db, dbError, pick, readJson, requireFields, route, ApiError } from '@/lib/api-v1'
+import { authenticate, audit, db, dbError, isApprover, pick, readJson, requireFields, route, ApiError } from '@/lib/api-v1'
 import { COLD_FIELDS, validateRevision } from '@/lib/drafts'
 
 /**
@@ -12,7 +12,10 @@ export const POST = route('drafts.create', async (req) => {
   const body = await readJson(req)
   requireFields(body, 'owner')
   if (!body.deal_id && !body.lead_id) throw new ApiError(422, 'Link to deal_id or lead_id')
+  if (caller.kind === 'service' && body.owner !== caller.actor) throw new ApiError(403, `${caller.actor} does not write in the name of ${body.owner}`)
   const revision = validateRevision(body)
+  // Recorded when an admin asked for this text. It is no approval and opens no way around the send rules.
+  const askedBy = caller.kind === 'service' && await isApprover(caller.initiator) ? caller.initiator : null
 
   const client = db()
   let coldThread = body.cold_thread_id as string | undefined
@@ -29,7 +32,7 @@ export const POST = route('drafts.create', async (req) => {
   }
   const { data: draft, error } = await client.from('sales_drafts').insert({
     user_id: caller.userId, deal_id: body.deal_id ?? null, lead_id: body.lead_id ?? null,
-    owner: body.owner, purpose: body.purpose ?? null, ...(coldThread && { cold_thread_id: coldThread }),
+    owner: body.owner, purpose: body.purpose ?? null, asked_by: askedBy, ...(coldThread && { cold_thread_id: coldThread }),
   }).select().single()
   if (error) throw dbError(error)
 

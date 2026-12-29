@@ -200,8 +200,7 @@ has been run on production, and it switches nothing on.
 1. `/pause` in Lark, settle *Emails to check*, and back up the database. Rehearse on the restored copy.
 2. Run [`supabase/upgrades/005-split-transport.sql`](../supabase/upgrades/005-split-transport.sql) in the SQL Editor. It is one transaction and safe to run again. It needs 004.
    **If you ever run 001 to 004 again, run 005 after them.**
-3. Check. When 004 and 005 are released together, [`checks/release-004-005.sql`](../supabase/checks/release-004-005.sql) before and after shows that no existing record
-   changed, and [`checks/after-005.sql`](../supabase/checks/after-005.sql) names anything that isn't as expected. Both only read.
+3. Check. When 004 to 006 are released together, use the two check files named under [upgrade 006](#senders-permissions-and-ownership-upgrade-006) instead.
 
    ```sql
    SELECT crm.capabilities();                                                -- "split_transport": true, "delivery_reports": true
@@ -223,6 +222,37 @@ the agent service. Ordinary email works in every combination.
 1. **Pause all sending**, switch the outreach route off, and set `OUTREACH_MAIL_ENABLED=false` in the agent service. Settle *Emails to check*.
 2. Keep the webhook and the shared mailbox running as long as people may answer, unsubscribe or complain.
 3. Redeploy the previous version of the CRM if you need to. It has no webhook, so enter what Bulko reports by hand. Keep 005 and its tables: they hold opt-outs and complaints.
+
+## Senders, permissions and ownership (upgrade 006)
+
+A separate release after 005. It holds who may write to buyers, who owns a conversation, and one signature per agent. Nothing here has been run on production, and it
+switches nothing on.
+
+**What changes the moment it has run**
+
+- Only Raka, Adrian and Nadia write to buyers, each only in conversations they own. Drafts by anybody else are refused.
+- An agent changes the owner of a conversation only within its role, and the CRM keeps a record of it.
+- A draft written earlier that breaks these rules stays as it is, but it can't be approved or sent. The last row of the check names them.
+- Signatures are not required until one is entered for that agent.
+
+### Release, in this order
+
+1. `/pause` in Lark, settle *Emails to check*, and back up the database. Rehearse on the restored copy.
+2. Run [`checks/release-004-006.sql`](../supabase/checks/release-004-006.sql) and save the result.
+3. Run [`supabase/upgrades/006-sales-permissions.sql`](../supabase/upgrades/006-sales-permissions.sql) in the SQL Editor. It is one transaction and safe to run again. It needs 005.
+   **If you ever run 001 to 005 again, run 006 after them.**
+4. Run the first check again: no `keep` row may differ. Then run [`checks/after-006.sql`](../supabase/checks/after-006.sql): every row says `ok`. The last one may name emails to look at.
+5. Deploy the CRM, then the agent service.
+6. **Only then** enter the sender identities (Settings → Cold email). From that moment every email of an agent needs its signature, and an older agent service doesn't know it.
+
+An older agent service works with this CRM as long as no signatures are entered. This version of the agent service with an older CRM works too, but Nadia then drafts no emails and nobody
+hands over a conversation.
+
+### Going back
+
+1. Older agent service: clear nothing, but expect that its ordinary emails are refused once signatures are entered. Bisma then answers by hand, or an admin approves a text with the signature added.
+2. Older CRM: publish the previous version. It shows no handovers. The database keeps enforcing the rules.
+3. Keep 006 and its tables. They hold who handed over what, and why.
 
 ## Going back
 

@@ -35,17 +35,25 @@ export function sides(requirements: { key: string; problem: string | null; fix: 
   }).filter(s => s.total)
 }
 
-/** The agents under their full names, with an honest description. A signature always says that it is an AI. */
+/** The agents under their full names and roles. A signature always says that it is an AI. */
 const AGENTS: Record<string, [name: string, role: string]> = {
-  nadia: ['Nadia Tan', 'AI sales coordinator'], raka: ['Raka Wijaya', 'AI business development representative'], maya: ['Maya Santoso', 'AI solutions assistant'],
-  adrian: ['Adrian Lim', 'AI account representative'], clara: ['Clara Setiawan', 'AI sales operations assistant'], victoria: ['Victoria Chen', 'AI finance and operations assistant'],
-  daniel: ['Daniel Hartono', 'AI project coordinator'],
+  nadia: ['Nadia Tan', 'AI Head of Sales'], raka: ['Raka Wijaya', 'AI Business Development Representative'], maya: ['Maya Santoso', 'AI Solutions Consultant'],
+  adrian: ['Adrian Lim', 'AI Account Executive'], clara: ['Clara Setiawan', 'AI Sales Operations Manager'], victoria: ['Victoria Chen', 'AI Finance & Operations Manager'],
+  daniel: ['Daniel Hartono', 'AI Project Management Officer'],
 }
+const SIGNED_OFF = 'ScaleJade\n\nscalejade.com\nJakarta · Singapore'
+
 /** What to propose for an agent without an identity. The database starts it switched off. */
 export function proposedSender(agent: { owner: string; name: string }, route: { sender_domain: string | null }) {
   const [display_name, role] = AGENTS[agent.owner] ?? [agent.name, 'AI assistant']
-  return { owner: agent.owner, address: route.sender_domain ? `${agent.owner}@${route.sender_domain}` : '', display_name, signature: `${display_name}\n${role}, ScaleJade` }
+  return { owner: agent.owner, address: route.sender_domain ? `${agent.owner}@${route.sender_domain}` : '', display_name, signature: `${display_name}\n${role}\n${SIGNED_OFF}` }
 }
+
+/** What an agent may write, in words. The rules themselves are in the database (crm.agent_purposes). */
+export const PURPOSES: Record<string, string> = { cold_outreach: 'first contact and its follow-ups', correspondence: 'people we are in touch with', commercial_terms: 'prices and terms', strategic: 'partnerships, executives and escalations' }
+
+/** Why a conversation went to somebody else (crm.transfer_conversation). */
+export const HANDOVER_KINDS: Record<string, string> = { routine: 'ordinary work', partnership: 'strategic partnership', executive: 'their executive', high_value: 'high value', escalation: 'escalation', requested: 'asked for' }
 
 export const RANKS: Record<number, string> = { 1: 'Conversation', 2: 'First contact', 3: 'Follow-up' }
 

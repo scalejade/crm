@@ -158,6 +158,30 @@ opt-outs are still processed, and only an admin resumes it here. After a pause e
 The CRM never changes from one route to the other by itself, also not when a provider is down. The older *Emails* pages (templates and scheduled
 mail) refuse everybody who has not been in contact with us, and since upgrade 005 also an address that the CRM doesn't know. Colleagues with a login are allowed.
 
+### Who writes, and who has the conversation
+
+| Agent | Writes to buyers | From |
+|---|---|---|
+| Raka | First contacts and their follow-ups | The outreach address |
+| Adrian | Interested buyers, requirements, prices, proposals | His ordinary address |
+| Nadia | Partnerships, executives, escalations, high-value and long-term clients. No prices, discounts, dates or scope | Her ordinary address |
+| Maya, Clara, Victoria, Daniel | Nobody. They help inside the team | |
+
+- **One owner at a time.** The owner is on the lead or the deal. Another agent's draft in that conversation is refused.
+- **Handovers are on record** with who, why and when, under *Handovers* on the lead and on the deal. Drafts and approvals of the previous owner end. The new owner's first email says from whom
+  it takes over.
+- You can change the owner yourself on the lead or the deal at any time. That is recorded as a handover as well.
+- **Nadia starts no contact.** If you ask her to write to somebody new, choose **They know us** on the draft and say how, or let Raka do it as a cold email.
+- The check for prices and promises in Nadia's texts looks for typical wording and can miss one. Read the text before you approve it.
+
+### Signatures
+
+Every agent has its own signature, in Settings → Cold email → *Sender identities*. It starts with the agent's name, says that it is an AI and names ScaleJade.
+
+- As soon as an agent has one, **every** email of that agent has to end with it, also ordinary mail. Without it no approval is possible, and it is checked again right before sending.
+- Changing it withdraws the open approvals of that agent. Do it when nothing is waiting.
+- Enter signatures only after the agent service was updated too.
+
 ### Get outreach ready
 
 **Settings → Cold email → Outreach readiness** lists what is missing, who fixes it and how. It has three stages.
@@ -172,8 +196,8 @@ mail) refuse everybody who has not been in contact with us, and since upgrade 00
   received message passed.
 - Nothing switches itself on. When everything is there, the approver presses the button and writes down the launch decision.
 - Changing the provider, server, domain or mailbox switches the route off, voids its evidence and withdraws unused approvals.
-- **Sender identities** lists every agent with address, name and signature. *Prepare missing* fills in the ones that aren't there, all switched off. Only Raka's can be switched on, because
-  only Raka may write cold emails. A changed identity withdraws the approvals of that sender, and a new address needs its own evidence. The founder's and the general address go into
+- **Sender identities** lists every agent with address, name, role, signature and what it may write. *Prepare missing* fills in the ones that aren't there, all switched off. Only Raka's can be
+  switched on, because only Raka may write cold emails. *Address verified*, *ready* and *can send approved emails now* are three different things, shown apart. A changed identity withdraws the approvals of that sender, and a new address needs its own evidence. The founder's and the general address go into
   *Reserved addresses* under *Provider and addresses*.
 - With Bulko the page shows **Sending**, **Receiving answers** and **Delivery reports** separately, each with one next step.
 - **Countries** start as *not reviewed*, and nobody there is written to. Record what you or your adviser concluded, with sources and an expiry date.

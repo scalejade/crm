@@ -16,10 +16,13 @@ export async function readLead(id: string) {
   const { data: deal, error: dealErr } = data.deal_id
     ? await db().from('deals').select('id, title, stage, owner, version').eq('id', data.deal_id).maybeSingle() : { data: null, error: null }
   if (dealErr) throw dbError(dealErr)
+  const { data: handoffs, error: handErr } = await db().rpc('conversation_handoffs', { p_lead: data.id, p_deal: data.deal_id ?? null })
+  if (handErr) throw dbError(handErr)
   const contact = data.contact as unknown as { do_not_contact: boolean; dnc_scope: string | null; dnc_at: string | null } | null
   return {
     ...data,
     deal,
+    handoffs,
     suppression: { suppressed: !!contact?.do_not_contact, scope: contact?.do_not_contact ? contact.dnc_scope ?? 'all' : null, since: contact?.dnc_at ?? null },
     ...(data.id !== id && { resolved_from: id }),
   }

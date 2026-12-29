@@ -8,6 +8,7 @@ import { BUYER_TYPES, SERVICES, countryName, labelOf } from '@/lib/commercial'
 import { useIsAdmin } from '@/lib/role-context'
 import { BriefEditor, BriefSummary, ClassificationFields, classificationOf, classificationValues } from '@/components/crm/classification'
 import { costSpec, timeSpec } from '@/components/crm/deal-money'
+import { Handovers } from '@/components/crm/handovers'
 import { FormDialog, Spinner, type FormSpec } from '@/components/crm/ui'
 import { callV1 } from '@/lib/v1-client'
 import { deleteBlocker, erasedWith, leadFacts } from '@/lib/lead-delete'
@@ -320,6 +321,8 @@ function LeadDetails({ lead, onDone, onDeleted }: { lead: Row; onDone: () => voi
       </section>
 
       <LeadBrief lead={lead} onDone={onDone} />
+
+      <Handovers path={`/leads/${lead.id}`} version={lead.version} />
 
       <section>
         <h3 className="text-sm font-semibold text-zinc-200 mb-2">Evidence ({lead.lead_evidence?.length ?? 0})</h3>
